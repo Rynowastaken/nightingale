@@ -54,38 +54,6 @@ def _load_pipeline_module():
 
 
 class TestQwenAsrFallbackAndPipeline(unittest.TestCase):
-    def test_split_quiet_chunks_and_transcribe_fallback(self) -> None:
-        sr = 16000
-        # 50 seconds with a quiet dip around 25s
-        t = np.linspace(0, 50, sr * 50, endpoint=False, dtype=np.float32)
-        audio = 0.2 * np.sin(2 * np.pi * 220 * t)
-        audio[int(24.5 * sr) : int(25.5 * sr)] = 0.0
-
-        chunks = qwen_asr.split_quiet_chunks(audio, sr=sr)
-        self.assertEqual(len(chunks), 2)
-        self.assertGreaterEqual(chunks[0][1], 24.0)
-        self.assertLessEqual(chunks[0][1], 26.0)
-
-        transcript = qwen_asr.transcribe_quiet_chunks(
-            audio,
-            sr=sr,
-            language="en",
-            transcribe_fn=lambda _chunk, _sr, _lang: "actual heard lyrics",
-        )
-        self.assertIsNotNone(transcript)
-        assert transcript is not None
-        self.assertEqual(transcript["source"], "qwen3_asr")
-        self.assertEqual(len(transcript["segments"]), 2)
-
-    def test_unavailable_qwen_model_returns_none(self) -> None:
-        audio = np.zeros(16000 * 6, dtype=np.float32)
-        res = qwen_asr.transcribe_quiet_chunks(
-            audio,
-            transcribe_fn=None,
-            model_manager=None,
-        )
-        self.assertIsNone(res)
-
     def test_lrclib_provider_lyrics_accepted_directly_without_asr(self) -> None:
         import json
         import tempfile
@@ -115,22 +83,19 @@ class TestQwenAsrFallbackAndPipeline(unittest.TestCase):
                     "align_lines_with_fallback",
                     return_value={"segments": [{"text": "hello world", "start": 0.5, "end": 2.0, "words": []}], "backend_used": "mms"},
                 ) as mock_align,
-                mock.patch.object(pipeline.qwen_asr, "transcribe_quiet_chunks") as mock_qwen,
-                mock.patch.object(pipeline, "transcribe_vocals") as mock_whisper,
+                mock.patch.object(pipeline, "transcribe_vocals") as mock_asr,
             ):
                 tx = pipeline.transcribe_or_align(
                     vocals_path,
                     vocals_path,
                     "cpu",
-                    model_name="large-v3",
                     lyrics_path=lyrics_path,
                     language_override="en",
                 )
             self.assertEqual(tx["source"], "lyrics")
             self.assertNotIn("verification", tx)
             mock_align.assert_called_once()
-            mock_qwen.assert_not_called()
-            mock_whisper.assert_not_called()
+            mock_asr.assert_not_called()
 
     def test_netease_provider_lyrics_accepted_directly_without_asr(self) -> None:
         import json
@@ -161,22 +126,19 @@ class TestQwenAsrFallbackAndPipeline(unittest.TestCase):
                     "align_lines_with_fallback",
                     return_value={"segments": [{"text": "夜空中最亮的星", "start": 1.0, "end": 4.0, "words": []}], "backend_used": "mms"},
                 ) as mock_align,
-                mock.patch.object(pipeline.qwen_asr, "transcribe_quiet_chunks") as mock_qwen,
-                mock.patch.object(pipeline, "transcribe_vocals") as mock_whisper,
+                mock.patch.object(pipeline, "transcribe_vocals") as mock_asr,
             ):
                 tx = pipeline.transcribe_or_align(
                     vocals_path,
                     vocals_path,
                     "cpu",
-                    model_name="large-v3",
                     lyrics_path=lyrics_path,
                     language_override="zh",
                 )
             self.assertEqual(tx["source"], "lyrics")
             self.assertNotIn("verification", tx)
             mock_align.assert_called_once()
-            mock_qwen.assert_not_called()
-            mock_whisper.assert_not_called()
+            mock_asr.assert_not_called()
 
     def test_no_provider_lyrics_runs_qwen_asr_fallback(self) -> None:
         import tempfile
@@ -191,25 +153,18 @@ class TestQwenAsrFallbackAndPipeline(unittest.TestCase):
             expected = {
                 "language": "en",
                 "segments": [{"text": "transcribed line", "start": 0.0, "end": 5.0, "words": []}],
-                "source": "qwen3_asr",
-                "asr_model": qwen_asr.ASR_DISPLAY_NAME,
+                "source": "generated",
             }
-            with (
-                mock.patch.object(pipeline, "_load_mono_16k", return_value=np.zeros(16000 * 5, dtype=np.float32)),
-                mock.patch.object(pipeline.qwen_asr, "transcribe_quiet_chunks", return_value=expected) as mock_qwen,
-                mock.patch.object(pipeline, "transcribe_vocals") as mock_whisper,
-            ):
+            with mock.patch.object(pipeline, "transcribe_vocals", return_value=expected) as mock_asr:
                 tx = pipeline.transcribe_or_align(
                     vocals_path,
                     vocals_path,
                     "cpu",
-                    model_name="large-v3",
                     lyrics_path=None,
                     language_override="en",
                 )
-            self.assertEqual(tx["source"], "qwen3_asr")
-            mock_qwen.assert_called_once()
-            mock_whisper.assert_not_called()
+            self.assertEqual(tx["source"], "generated")
+            mock_asr.assert_called_once()
 
 
 class TestMmsAlignmentAndCharPitch(unittest.TestCase):
@@ -356,57 +311,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestQwenWeightRemapAndLogNoise(unittest.TestCase):
-    def test_qwen3_state_dict_key_remapping_thinker_to_model(self) -> None:
-        raw_checkpoint = {
-            "thinker.audio_tower.conv1.weight": "t_conv1",
-            "thinker.audio_tower.proj1.weight": "t_proj1",
-            "thinker.model.embed_tokens.weight": "t_embed",
-            "thinker.model.layers.0.self_attn.q_proj.weight": "t_qproj",
-            "thinker.model.norm.weight": "t_norm",
-            "thinker.lm_head.weight": "t_lm_head",
-        }
-        target_keys = {
-            "model.audio_tower.conv1.weight",
-            "model.multi_modal_projector.proj1.weight",
-            "model.language_model.embed_tokens.weight",
-            "model.language_model.layers.0.self_attn.q_proj.weight",
-            "model.language_model.norm.weight",
-            "lm_head.weight",
-        }
-
-        remapped, unmapped = qwen_asr.remap_qwen3_asr_state_dict(
-            raw_checkpoint, target_keys
-        )
-        self.assertEqual(unmapped, [])
-        self.assertEqual(set(remapped.keys()), target_keys)
-        self.assertEqual(remapped["model.audio_tower.conv1.weight"], "t_conv1")
-        self.assertEqual(remapped["model.multi_modal_projector.proj1.weight"], "t_proj1")
-        self.assertEqual(remapped["model.language_model.embed_tokens.weight"], "t_embed")
-        self.assertEqual(remapped["lm_head.weight"], "t_lm_head")
-
-        # Validating zero missing / zero unexpected must pass silently.
-        missing = sorted(target_keys - set(remapped.keys()))
-        qwen_asr.validate_loaded_state_dict(missing, unmapped)
-
-    def test_qwen3_weight_load_validation_fails_loudly_on_missing_or_unexpected(self) -> None:
-        with self.assertRaises(qwen_asr.QwenAsrWeightLoadError) as ctx:
-            qwen_asr.validate_loaded_state_dict(
-                missing_keys=["model.audio_tower.conv1.weight", "model.language_model.norm.weight"],
-                unexpected_keys=["thinker.audio_tower.conv1.weight"],
-            )
-        self.assertIn("2 missing key(s)", str(ctx.exception))
-        self.assertIn("1 unexpected key(s)", str(ctx.exception))
-        self.assertEqual(len(ctx.exception.missing_keys), 2)
-        self.assertEqual(len(ctx.exception.unexpected_keys), 1)
-
-        # Explicitly allowlisted tied lm_head.weight is permitted when nothing else is missing.
-        qwen_asr.validate_loaded_state_dict(
-            missing_keys=["lm_head.weight"],
-            unexpected_keys=[],
-            allowed_missing={"lm_head.weight"},
-        )
-
+class TestHfLogNoise(unittest.TestCase):
     def test_transformers_load_report_suppression_and_ansi_stripping(self) -> None:
         import logging
         import hf_logging

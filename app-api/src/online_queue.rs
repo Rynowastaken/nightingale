@@ -99,13 +99,12 @@ pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -
     let queue = state.clone();
     let url = parsed.canonical_url;
     tokio::spawn(async move {
-        if let Err(code) = run(&queue, &id, &url, owner.as_deref()).await {
-            if let Ok(mut requests) = queue.online_queue.requests.lock()
-                && let Some(request) = requests.iter_mut().find(|request| request.id == id)
-            {
-                request.status = "failed";
-                request.error_code = Some(code);
-            }
+        if let Err(code) = run(&queue, &id, &url, owner.as_deref()).await
+            && let Ok(mut requests) = queue.online_queue.requests.lock()
+            && let Some(request) = requests.iter_mut().find(|request| request.id == id)
+        {
+            request.status = "failed";
+            request.error_code = Some(code);
         }
     });
     Ok(json!({"accepted": true}))
@@ -191,29 +190,29 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> 
         if !update(state, id, status, None) {
             return Ok(());
         }
-        if let Some(song) = SongsStore::load_by_hash(&hash, source.as_deref()) {
-            if song.is_analyzed {
-                let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
-                // Deletion and queue hand-off are atomic relative to cleanup.
-                let mut requests = state.online_queue.requests.lock().map_err(|_| failure())?;
-                let Some(index) = requests.iter().position(|r| r.id == id) else {
-                    return Ok(());
-                };
-                let entries = state
-                    .playback_queue
-                    .add(
-                        &hash,
-                        source.as_deref(),
-                        song.tempo,
-                        song.key_offset,
-                        false,
-                        owner,
-                    )
-                    .map_err(|_| failure())?;
-                requests.remove(index);
-                EventEmitter(state.runtime.clone()).emit("playback-queue-changed", &entries);
+        if let Some(song) = SongsStore::load_by_hash(&hash, source.as_deref())
+            && song.is_analyzed
+        {
+            let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
+            // Deletion and queue hand-off are atomic relative to cleanup.
+            let mut requests = state.online_queue.requests.lock().map_err(|_| failure())?;
+            let Some(index) = requests.iter().position(|r| r.id == id) else {
                 return Ok(());
-            }
+            };
+            let entries = state
+                .playback_queue
+                .add(
+                    &hash,
+                    source.as_deref(),
+                    song.tempo,
+                    song.key_offset,
+                    false,
+                    owner,
+                )
+                .map_err(|_| failure())?;
+            requests.remove(index);
+            EventEmitter(state.runtime.clone()).emit("playback-queue-changed", &entries);
+            return Ok(());
         }
         if matches!(analysis_status, Some(QueuedStatus::Failed(_)))
             || tokio::time::Instant::now() >= deadline

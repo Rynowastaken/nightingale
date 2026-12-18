@@ -29,7 +29,7 @@ const THUMBNAIL_TIMEOUT_SECS: u64 = 15;
 const MAX_THUMBNAIL_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SANITIZED_COMPONENT_LEN: usize = 64;
 const YT_DLP_SOCKET_TIMEOUT_SECS: &str = "30";
-const DEFAULT_MAX_DURATION_SECS: u64 = 1800;
+const DEFAULT_MAX_DURATION_SECS: u64 = 600;
 const DOWNLOAD_FORMAT: &str = "bv*[height<=1080][ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]";
 const DEFAULT_MAX_FILESIZE_MB: u64 = 500;
 const DEFAULT_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
@@ -258,9 +258,9 @@ pub fn search_online_videos(
 mod online_search_tests {
     #[test]
     fn music_tags_take_precedence_over_video_title_and_channel() {
-        let parsed = parse_online_url("https://youtu.be/abcdefghijk").unwrap();
+        let parsed = parse_online_url("https://youtu.be/abcdefghijk").expect("valid url");
         let tags = r#"{"title":"Long video title (Official MV)", "track":"Real song", "artists":["Singer","Guest"], "uploader":"Channel", "duration":235}"#;
-        let meta = parse_yt_dlp_metadata_json(&parsed, tags).unwrap();
+        let meta = parse_yt_dlp_metadata_json(&parsed, tags).expect("valid metadata");
         assert_eq!(meta.title, "Real song");
         assert_eq!(meta.artist, "Singer + Guest");
     }
@@ -351,6 +351,7 @@ ERROR: unable to download video data: HTTP Error 567: Unknown Status";
     }
 
     #[test]
+    #[allow(clippy::panic_in_result_fn)]
     fn search_results_are_canonical_and_filtered() -> Result<(), OnlineImportError> {
         let entries = r#"{"entries":[
           {"id":"abcdefghijk","title":"Song","duration":180,"uploader":"Artist"},
@@ -1764,6 +1765,16 @@ pub fn parse_yt_dlp_metadata_json(
         OnlineImportError::DownloadFailed(format!("failed to parse yt-dlp metadata JSON: {e}"))
     })?;
 
+    if value
+        .get("age_limit")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|age| age > 0)
+    {
+        return Err(OnlineImportError::AgeRestricted(
+            "Age-restricted videos are not supported".to_string(),
+        ));
+    }
+
     let text = |key: &str| {
         value
             .get(key)
@@ -2066,7 +2077,11 @@ impl YtDlpRunner for RealYtDlpRunner {
 
         let auth_args = crate::online_auth::resolve_yt_dlp_auth_args(parsed.platform)?;
         let mut cmd = silent_command(&yt_dlp);
-        cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config");
+        cmd.arg("--no-playlist")
+            .arg("--no-exec")
+            .arg("--no-config")
+            .arg("--age-limit")
+            .arg("0");
         crate::online_auth::apply_yt_dlp_auth_args(&mut cmd, &auth_args);
         let js_status = apply_yt_dlp_js_runtime_args(&mut cmd, parsed.platform);
         cmd.arg("--socket-timeout")
@@ -2134,7 +2149,11 @@ impl YtDlpRunner for RealYtDlpRunner {
 
         let auth_args = crate::online_auth::resolve_yt_dlp_auth_args(parsed.platform)?;
         let mut cmd = silent_command(&yt_dlp);
-        cmd.arg("--no-playlist").arg("--no-exec").arg("--no-config");
+        cmd.arg("--no-playlist")
+            .arg("--no-exec")
+            .arg("--no-config")
+            .arg("--age-limit")
+            .arg("0");
         crate::online_auth::apply_yt_dlp_auth_args(&mut cmd, &auth_args);
         let js_status = apply_yt_dlp_js_runtime_args(&mut cmd, parsed.platform);
         apply_media_download_options(&mut cmd, parsed.platform);
@@ -2864,6 +2883,14 @@ mod tests {
     fn classifies_given_age_stderr_as_age_restricted() {
         let err = classify_yt_dlp_stderr("ERROR: Video is unavailable for the given age");
         assert!(matches!(err, OnlineImportError::AgeRestricted(_)));
+    }
+
+    #[test]
+    fn rejects_age_restricted_online_metadata() {
+        let parsed = parse_online_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            .unwrap_or_else(|e| panic!("valid URL: {e}"));
+        let result = parse_yt_dlp_metadata_json(&parsed, r#"{"title":"Test","age_limit":18}"#);
+        assert!(matches!(result, Err(OnlineImportError::AgeRestricted(_))));
     }
 
     #[test]

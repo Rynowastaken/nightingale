@@ -184,3 +184,19 @@ override is selected automatically.
 - **Multi-NIC / VPN / Docker QR Override**: Auto-detection prefers RFC 1918 LAN routes ahead of VPN/CGNAT. Set `NIGHTINGALE_LAN_IP=<ip>` or `NIGHTINGALE_REMOTE_URL=http://<ip>:<port>` to pin QR URLs.
 - **Plain-HTTP Compatibility & Security**: Private LAN origins are allowed via CORS with credentials; cookies use `HttpOnly; SameSite=Lax` (adding `Secure` automatically when `X-Forwarded-Proto: https` or `Forwarded: proto=https` is set); copy buttons fall back cleanly from `navigator.clipboard` to `execCommand('copy')`. Only expose plain HTTP on trusted private networks, and allow TCP `8080`/`64449` in your host firewall.
 - **Online Import (`yt-dlp` EJS & Cookies)**: YouTube invokes `yt-dlp` with `--no-js-runtimes --js-runtimes <deno|node>:<path>` (Deno 2.3+ preferred, Node 22+ fallback; override via `NIGHTINGALE_JS_RUNTIME`, `NIGHTINGALE_DENO_PATH`, `NIGHTINGALE_NODE_PATH`). Bilibili does not use a JS runtime. Local browser cookie import is disabled on self-hosted servers unless `NIGHTINGALE_ALLOW_SERVER_BROWSER_COOKIES=1`.
+
+## Lyrics transcription
+
+The sole transcription model is Qwen3-ASR-1.7B (Hugging Face Transformers).
+Whisper and Parakeet are no longer selectable or used as ASR fallbacks.
+Existing manual lyrics, human YouTube CC, matched provider lyrics (LRCLIB and
+NetEase Cloud Music), and automatic CC retain their priority and are accepted
+directly without ASR verification. If no lyrics are found, Qwen3-ASR-1.7B
+transcribes the separated vocal stem in bounded, pause-aware audio chunks. Word
+timestamps are produced by the selected forced aligner (MMS / Wav2Vec2 /
+WhisperX). Model weights download on first use (about 4.1 GB). CUDA uses BF16
+where supported and FP16 otherwise; an out-of-memory error retries the same
+model on CPU. The single analysis worker and sequential eviction of model
+weights are unchanged. Previously downloaded model files and cached song
+transcripts are not automatically deleted; use reanalysis to regenerate a song
+with Qwen3-ASR-1.7B.

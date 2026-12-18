@@ -75,7 +75,6 @@ pub fn router(state: AppState) -> Router {
 /// LAN phone surface: the queue page plus the handful of commands it needs.
 /// The shared middleware requires an admin or separately paired user session,
 /// while short-lived scoped background upload routes are merged after it.
-
 pub fn remote_router(state: AppState) -> Router {
     Router::new()
         .route(

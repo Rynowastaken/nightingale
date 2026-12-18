@@ -17,18 +17,11 @@ export type Segment = {
   words: Word[];
 };
 
-export type LyricsVerificationMeta = {
-  verdict?: string;
-  mean_similarity?: number;
-  engine?: string;
-};
-
 export type Transcript = {
   language: string;
   segments: Segment[];
   source?: string;
   pitch_runs?: readonly PitchRun[];
-  lyrics_verification?: LyricsVerificationMeta;
 };
 
 export type AudioPaths = {

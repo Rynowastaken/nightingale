@@ -41,23 +41,7 @@ export const SEPARATORS: SettingsOption[] = [
   },
 ];
 
-export const ASR_ENGINES: SettingsOption[] = [
-  {
-    value: 'whisper',
-    label: 'settings.constants.whisper',
-    description: 'settings.constants.worksInAnyLanguageAndDescription',
-  },
-  {
-    value: 'qwen3_asr',
-    label: 'settings.constants.qwen3Asr',
-    description: 'settings.constants.qwen3AsrDescription',
-  },
-  {
-    value: 'parakeet',
-    label: 'settings.constants.parakeetV3Experimental',
-    description: 'settings.constants.muchFasterAndProducesItsDescription',
-  },
-];
+export const ASR_MODEL = 'Qwen3-ASR-1.7B';
 
 export const ALIGN_BACKENDS: SettingsOption[] = [
   {
@@ -91,8 +75,6 @@ export const ALIGN_BACKENDS: SettingsOption[] = [
     description: 'settings.constants.splitsTheSongAtNaturalDescription',
   },
 ];
-
-export const MODELS = ['large-v3', 'large-v3-turbo', 'medium', 'small', 'base', 'tiny'];
 
 export const PLAYBACK_MODES: SettingsOption[] = [
   {
@@ -128,13 +110,9 @@ export const DEFAULTS = {
   separator: 'roformer_2stage',
   backing_vocals_in_karaoke: true,
   rmvpe_pitch_enabled: true,
-  asr_engine: 'whisper',
   netease_lyrics_enabled: true,
   align_backend: 'mms',
   vocal_detection_threshold_pct: 0.15,
-  whisper_model: 'large-v3',
-  beam_size: 8,
-  batch_size: 8,
   mic_monitor_gain: 0.65,
   mic_latency_compensation_sec: DEFAULT_MIC_LATENCY_COMPENSATION_SEC,
   combine_multi_channel: true,
@@ -153,13 +131,9 @@ export const DEFAULTS = {
   | 'separator'
   | 'backing_vocals_in_karaoke'
   | 'rmvpe_pitch_enabled'
-  | 'asr_engine'
   | 'netease_lyrics_enabled'
   | 'align_backend'
   | 'vocal_detection_threshold_pct'
-  | 'whisper_model'
-  | 'beam_size'
-  | 'batch_size'
   | 'mic_monitor_gain'
   | 'mic_latency_compensation_sec'
   | 'combine_multi_channel'
@@ -211,45 +185,19 @@ export const NAV = {
   },
 } as const;
 
-// The Whisper-only "Model size" + "Beam Size" fields sit right after the
-// transcription model, so every later field shifts by two segments when
-// Parakeet hides them. Fields that aren't rendered map to -1 so focus rings
-// never match them.
-export function getAnalysisNav(isParakeet: boolean) {
-  return isParakeet
-    ? {
-        separator: 1,
-        backingVocalsInKaraoke: 2,
-        rmvpePitch: 3,
-        asrEngine: 4,
-        whisperModel: -1,
-        beamSize: -1,
-        neteaseLyrics: 5,
-        alignBackend: 6,
-        autoAnalyze: 7,
-        vocalThreshold: 8,
-        batchSize: 9,
-      }
-    : {
-        separator: 1,
-        backingVocalsInKaraoke: 2,
-        rmvpePitch: 3,
-        asrEngine: 4,
-        whisperModel: 5,
-        beamSize: 6,
-        neteaseLyrics: 7,
-        alignBackend: 8,
-        autoAnalyze: 9,
-        vocalThreshold: 10,
-        batchSize: 11,
-      };
+export function getAnalysisNav() {
+  return {
+    separator: 1,
+    backingVocalsInKaraoke: 2,
+    rmvpePitch: 3,
+    neteaseLyrics: 4,
+    alignBackend: 5,
+    autoAnalyze: 6,
+    vocalThreshold: 7,
+  };
 }
 
-export function getSettingsStops(
-  tab: SettingsTab,
-  isParakeet: boolean,
-  hasMultiChannelInput: boolean,
-) {
+export function getSettingsStops(tab: SettingsTab, hasMultiChannelInput: boolean) {
   const tabs = SETTINGS_TABS.length;
 
   if (tab === 'general') {
@@ -262,8 +210,5 @@ export function getSettingsStops(
     return [tabs, 2];
   }
 
-  return isParakeet
-    ? [tabs, 1, 2, 2, 1, 2, 1, 2, 1, NUMBER_PICKER_SIZE, 2]
-    : [tabs, 1, 2, 2, 1, 1, NUMBER_PICKER_SIZE, 2, 1, 2, 1, NUMBER_PICKER_SIZE, 2];
+  return [tabs, 1, 2, 2, 2, 1, 2, 1, 2];
 }
-

@@ -286,16 +286,10 @@ class TestHeartbeatAndStageTransitions(unittest.TestCase):
                     ),
                 )
 
-            # Lyrics fallback stage via qwen_asr.transcribe_quiet_chunks (50s with quiet dip -> 2 chunks)
-            long_t = np.linspace(0.0, 50.0, sr * 50, endpoint=False, dtype=np.float32)
-            long_tone = 0.2 * np.sin(2 * np.pi * 220.0 * long_t)
-            long_tone[int(24.5 * sr) : int(25.5 * sr)] = 0.0
-            qwen_asr.transcribe_quiet_chunks(
-                long_tone,
-                sr=sr,
-                language="en",
-                transcribe_fn=lambda _chunk, _sr, _lang: "hello world",
-            )
+            # Lyrics stage transitions (2 chunks)
+            from progress_tracker import emit_stage_progress
+            emit_stage_progress("lyrics", "Transcribing chunk 1/2", stage_pct=50.0, items_done=1, items_total=2, indeterminate=False)
+            emit_stage_progress("lyrics", "Transcribing chunk 2/2", stage_pct=100.0, items_done=2, items_total=2, indeterminate=False)
 
             # Alignment stage via mms_align
             mms_align.align_lines_with_fallback(

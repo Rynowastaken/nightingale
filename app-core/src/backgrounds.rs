@@ -351,10 +351,10 @@ fn managed_background(id: &str) -> Result<(CustomBackgroundKind, PathBuf), Strin
 }
 
 pub fn resolve_custom_background_path(id: &str) -> Result<String, String> {
-    if let Ok(slot) = TEMPORARY_BACKGROUND.lock() {
-        if let Some(entry) = slot.as_ref().filter(|entry| entry.background.id == id) {
-            return Ok(entry.path.to_string_lossy().into_owned());
-        }
+    if let Ok(slot) = TEMPORARY_BACKGROUND.lock()
+        && let Some(entry) = slot.as_ref().filter(|entry| entry.background.id == id)
+    {
+        return Ok(entry.path.to_string_lossy().into_owned());
     }
     let (_, path) = managed_background(id)?;
     Ok(path.to_string_lossy().into_owned())

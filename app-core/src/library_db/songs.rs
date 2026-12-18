@@ -42,16 +42,16 @@ pub(super) struct NewSongRow {
     payload: String,
 }
 
-fn origin_columns(
-    origin: &SongOrigin,
-) -> (
+type OriginColumns = (
     &'static str,
     Option<String>,
     Option<String>,
     Option<String>,
     Option<i64>,
     bool,
-) {
+);
+
+fn origin_columns(origin: &SongOrigin) -> OriginColumns {
     match origin {
         SongOrigin::LocalFile => ("local_file", None, None, None, None, false),
         SongOrigin::Jellyfin { item_id, .. } => {

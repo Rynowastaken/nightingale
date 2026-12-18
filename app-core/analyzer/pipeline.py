@@ -11,7 +11,17 @@ import threading
 
 from audio import run_ffmpeg
 from gpu import hard_free_gpu, log_vram
-from whisper_compat import get_align_backend, progress
+import whisper_compat
+
+
+def progress(pct, msg=""):
+    return whisper_compat.progress(pct, msg)
+
+
+def get_align_backend():
+    fn = getattr(whisper_compat, "get_align_backend", None)
+    return fn() if callable(fn) else "whisperx"
+
 from key_detect import detect_key
 from models import ModelDownloadCancelledError, ModelManager
 from progress_tracker import emit_stage_progress
@@ -19,7 +29,6 @@ from stems import separate_stems, separate_stems_uvr
 from transcribe import transcribe_vocals
 from align import align_lyrics
 import mms_align
-import qwen_asr
 import rmvpe_pitch
 import roformer_split
 
@@ -403,10 +412,6 @@ def transcribe_or_align(
     audio_path,
     device,
     *,
-    model_name,
-    beam_size=5,
-    batch_size=16,
-    engine="whisper",
     lyrics_path=None,
     language_override=None,
     pre_align_cleanup=None,
@@ -509,51 +514,25 @@ def transcribe_or_align(
             lyrics_path,
             vocals_path,
             device,
-            model_name=model_name,
             language_override=language_override,
             pre_align_cleanup=pre_align_cleanup,
         )
 
-    # No provider lyrics: try Qwen3-ASR fallback first, then fall back to Whisper / Parakeet.
-    if vocals_path and os.path.isfile(vocals_path):
-        try:
-            audio_16k = _get_vocals_16k()
-            if gpu_semaphore is not None:
-                with gpu_semaphore:
-                    qwen_tx = qwen_asr.transcribe_quiet_chunks(
-                        audio_16k,
-                        language=language_override,
-                        device=device,
-                        model_manager=model_mgr,
-                    )
-            else:
-                qwen_tx = qwen_asr.transcribe_quiet_chunks(
-                    audio_16k,
-                    language=language_override,
-                    device=device,
-                    model_manager=model_mgr,
-                )
-            if qwen_tx is not None:
-                return qwen_tx
-        except ModelDownloadCancelledError:
-            raise
-        except qwen_asr.QwenAsrWeightLoadError as e:
-            print(
-                f"[nightingale:ERROR] Qwen3-ASR fallback aborted due to weight mismatch: {e}",
-                file=sys.stderr,
-                flush=True,
+    # No provider lyrics: fall back to Qwen3-ASR-1.7B transcription + forced alignment.
+    if gpu_semaphore is not None:
+        with gpu_semaphore:
+            return transcribe_vocals(
+                vocals_path,
+                audio_path,
+                device,
+                language_override=language_override,
+                pre_align_cleanup=pre_align_cleanup,
             )
-        except Exception as e:
-            print(f"[nightingale:LOG] Qwen3-ASR transcription unavailable ({e}); using Whisper/Parakeet", flush=True)
 
     return transcribe_vocals(
         vocals_path,
         audio_path,
         device,
-        model_name=model_name,
-        beam_size=beam_size,
-        batch_size=batch_size,
-        engine=engine,
         language_override=language_override,
         pre_align_cleanup=pre_align_cleanup,
     )
@@ -565,11 +544,7 @@ def run_pipeline(
     file_hash,
     device,
     *,
-    model_name="large-v3",
-    beam_size=5,
-    batch_size=16,
     separator="roformer_2stage",
-    engine="whisper",
     lyrics_path=None,
     language_override=None,
     pre_align_cleanup=None,
@@ -736,10 +711,6 @@ def run_pipeline(
             vocals_path,
             audio_path,
             device,
-            model_name=model_name,
-            beam_size=beam_size,
-            batch_size=batch_size,
-            engine=engine,
             lyrics_path=lyrics_path,
             language_override=language_override,
             pre_align_cleanup=pre_align_cleanup,

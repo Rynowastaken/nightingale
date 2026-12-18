@@ -1634,9 +1634,9 @@ mod lrclib_search_tests {
                 "trackName": title, "artistName": artist, "duration": duration,
                 "albumName": "", "plainLyrics": "Test text", "syncedLyrics": null
             }))
-            .unwrap(),
+            .expect("test value"),
         )
-        .unwrap()
+        .expect("test value")
     }
 
     #[test]
@@ -1704,7 +1704,10 @@ mod lrclib_search_tests {
             candidate("Example Song", "Another Artist", 235.0),
             candidate("Example Song", "KSP + Guest", 238.0),
         ];
-        assert_eq!(hints.best(&results).unwrap().artist_name, "KSP + Guest");
+        assert_eq!(
+            hints.best(&results).expect("test value").artist_name,
+            "KSP + Guest"
+        );
         let live = LrclibHints::new("Example Song - Live", "KSP", "", 235.0, true);
         assert!(
             live.best(&[candidate("Live", "Example Song", 235.0)])
@@ -1718,17 +1721,17 @@ mod lrclib_search_tests {
             "trackName": "Example", "artistName": "Singer", "duration": 235,
             "plainLyrics": null, "syncedLyrics": "[00:01.00]Test text"
         }))
-        .unwrap();
+        .expect("test value");
         assert!(
             parse_lyric_candidate(synced)
-                .unwrap()
+                .expect("test value")
                 .synced_lyrics
                 .is_some()
         );
         let instrumental = serde_json::from_value(json!({
             "trackName": "Example", "plainLyrics": null, "syncedLyrics": null
         }))
-        .unwrap();
+        .expect("test value");
         assert!(parse_lyric_candidate(instrumental).is_none());
     }
 

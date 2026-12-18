@@ -1539,48 +1539,6 @@ fn fetch_pixabay_videos_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     Ok(json!(cached))
 }
 
-#[cfg(test)]
-mod room_permission_tests {
-    use super::user_command_allowed;
-
-    #[test]
-    fn users_have_only_queue_and_read_commands() {
-        assert!(user_command_allowed("add_playback_queue_entry"));
-        assert!(user_command_allowed("remove_playback_queue_entry"));
-        assert!(user_command_allowed("load_playback_progress"));
-        assert!(user_command_allowed("search_online_videos"));
-        for command in [
-            "clear_playback_queue",
-            "move_playback_queue_entry",
-            "request_playback_control",
-            "reserve_playback_song",
-            "renew_playback_song",
-            "release_playback_song",
-            "load_remote_admin_settings",
-            "patch_remote_admin_settings",
-            "remove_remote_background",
-            "enqueue",
-            "cancel_analysis",
-            "reanalyze_full",
-            "save_lyrics",
-            "trigger_scan",
-            "create_profile",
-            "delete_profile",
-            "save_config",
-            "select_remote_background",
-            "load_config",
-            "import_online_song",
-            "online_auth_get_overview",
-            "online_auth_set_browser",
-            "online_auth_import_cookies_text",
-            "online_auth_bilibili_qr_start",
-            "ensure_tool",
-            "set_tool_override_path",
-        ] {
-            assert!(!user_command_allowed(command));
-        }
-    }
-}
 fn default_true() -> bool {
     true
 }
@@ -1795,4 +1753,47 @@ fn online_auth_bilibili_qr_cancel_cmd(payload: Value) -> CmdResult {
     let args: Args = deserialize(payload)?;
     let cancelled = app_core::online_auth::cancel_bilibili_qr_login(&args.session_id);
     Ok(json!({ "cancelled": cancelled }))
+}
+
+#[cfg(test)]
+mod room_permission_tests {
+    use super::user_command_allowed;
+
+    #[test]
+    fn users_have_only_queue_and_read_commands() {
+        assert!(user_command_allowed("add_playback_queue_entry"));
+        assert!(user_command_allowed("remove_playback_queue_entry"));
+        assert!(user_command_allowed("load_playback_progress"));
+        assert!(user_command_allowed("search_online_videos"));
+        for command in [
+            "clear_playback_queue",
+            "move_playback_queue_entry",
+            "request_playback_control",
+            "reserve_playback_song",
+            "renew_playback_song",
+            "release_playback_song",
+            "load_remote_admin_settings",
+            "patch_remote_admin_settings",
+            "remove_remote_background",
+            "enqueue",
+            "cancel_analysis",
+            "reanalyze_full",
+            "save_lyrics",
+            "trigger_scan",
+            "create_profile",
+            "delete_profile",
+            "save_config",
+            "select_remote_background",
+            "load_config",
+            "import_online_song",
+            "online_auth_get_overview",
+            "online_auth_set_browser",
+            "online_auth_import_cookies_text",
+            "online_auth_bilibili_qr_start",
+            "ensure_tool",
+            "set_tool_override_path",
+        ] {
+            assert!(!user_command_allowed(command));
+        }
+    }
 }

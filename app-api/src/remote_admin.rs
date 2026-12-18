@@ -17,9 +17,6 @@ pub(super) fn settings(config: &AppConfig) -> Value {
         "separator": config.separator(),
         "asr_engine": config.asr_engine(),
         "align_backend": config.align_backend(),
-        "whisper_model": config.whisper_model(),
-        "beam_size": config.beam_size(),
-        "batch_size": config.batch_size(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
         "auto_analyze": config.auto_analyze(),
         "auto_continue_queue": config.auto_continue_queue.unwrap_or(true),
@@ -37,20 +34,17 @@ fn valid(key: &str, value: &Value) -> bool {
         "mic_monitor_gain" => number(value, 0.0, 2.0),
         "mic_latency_compensation_sec" => number(value, 0.0, 0.5),
         "vocal_detection_threshold_pct" => number(value, 0.0, 0.6),
-        "beam_size" | "batch_size" => value.as_u64().is_some_and(|n| (1..=16).contains(&n)),
         "auto_analyze" | "auto_continue_queue" => value.is_boolean(),
-        "separator" => choice(value, &["karaoke", "demucs"]),
-        "asr_engine" => choice(value, &["whisper", "parakeet"]),
-        "align_backend" => choice(value, &["whisperx", "ctc", "qwen", "wav2vec2_bert_2pass"]),
-        "whisper_model" => choice(
+        "separator" => choice(value, &["roformer_2stage", "karaoke", "demucs"]),
+        "align_backend" => choice(
             value,
             &[
-                "large-v3",
-                "large-v3-turbo",
-                "medium",
-                "small",
-                "base",
-                "tiny",
+                "mms",
+                "wav2vec2",
+                "whisperx",
+                "ctc",
+                "qwen",
+                "wav2vec2_bert_2pass",
             ],
         ),
         "background_fit" => choice(value, &["contain", "cover", "fill"]),
@@ -104,13 +98,17 @@ mod tests {
     #[test]
     fn settings_allowlist_rejects_host_paths_and_invalid_values() {
         assert!(valid("master_volume", &json!(0.5)));
-        assert!(valid("whisper_model", &json!("small")));
+        assert_eq!(settings(&AppConfig::default())["asr_engine"], json!("qwen"));
+        for key in ["asr_engine", "whisper_model", "beam_size", "batch_size"] {
+            assert!(!valid(key, &json!("whisper")));
+            assert!(!valid(key, &json!(8)));
+        }
         assert!(valid("auto_analyze", &json!(true)));
         for script in ["original", "traditional", "simplified"] {
             assert!(valid("lyrics_chinese_script", &json!(script)));
-            let mut config = serde_json::to_value(AppConfig::default()).unwrap();
+            let mut config = serde_json::to_value(AppConfig::default()).expect("test value");
             config["lyrics_chinese_script"] = json!(script);
-            let config: AppConfig = serde_json::from_value(config).unwrap();
+            let config: AppConfig = serde_json::from_value(config).expect("test value");
             assert_eq!(settings(&config)["lyrics_chinese_script"], json!(script));
         }
         assert_eq!(
@@ -120,9 +118,9 @@ mod tests {
         assert!(!valid("lyrics_chinese_script", &json!("invalid")));
         for fit in ["contain", "cover", "fill"] {
             assert!(valid("background_fit", &json!(fit)));
-            let mut config = serde_json::to_value(AppConfig::default()).unwrap();
+            let mut config = serde_json::to_value(AppConfig::default()).expect("test value");
             config["background_fit"] = json!(fit);
-            let config: AppConfig = serde_json::from_value(config).unwrap();
+            let config: AppConfig = serde_json::from_value(config).expect("test value");
             assert_eq!(settings(&config)["background_fit"], json!(fit));
         }
         assert_eq!(

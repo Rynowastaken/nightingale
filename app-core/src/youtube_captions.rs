@@ -315,7 +315,7 @@ mod online_search_tests {
             {"tStartMs":5000,"dDurationMs":1000,"segs":[{"utf8":"A sample line extended"}]}
         ]});
         assert_eq!(
-            parse_json3(&captions).unwrap(),
+            parse_json3(&captions).expect("parsed captions"),
             vec!["A sample line extended", "A sample line extended"]
         );
         assert!(parse_json3(&json!({"events":[]})).is_none());

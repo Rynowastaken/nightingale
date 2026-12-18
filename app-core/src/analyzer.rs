@@ -1273,13 +1273,9 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "audio_path": local_path.to_string_lossy(),
         "cache_path": cache.path.to_string_lossy(),
         "hash": file_hash,
-        "model": config.whisper_model(),
-        "beam_size": config.beam_size(),
-        "batch_size": config.batch_size(),
         "separator": config.separator(),
         "backing_vocals_in_karaoke": config.backing_vocals_in_karaoke(),
         "rmvpe_pitch_enabled": config.rmvpe_pitch_enabled(),
-        "engine": config.asr_engine(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
     });
@@ -1554,11 +1550,7 @@ fn run_key_pass(
         "audio_path": local_path.to_string_lossy(),
         "cache_path": cache.path.to_string_lossy(),
         "hash": file_hash,
-        "model": config.whisper_model(),
-        "beam_size": config.beam_size(),
-        "batch_size": config.batch_size(),
         "separator": config.separator(),
-        "engine": config.asr_engine(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
         // Key only: keep the provided LRC transcript and the original mix.
@@ -1670,6 +1662,7 @@ enum SongResult {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ServerEvent {
     Progress {
@@ -2149,7 +2142,7 @@ mod tests {
         let cancelled: ServerEvent =
             serde_json::from_str(r#"{"type":"cancelled","msg":"Analysis cancelled"}"#)
                 .expect("cancelled parse");
-        assert!(matches!(cancelled, ServerEvent::Cancelled { .. }));
+        assert!(matches!(cancelled, ServerEvent::Cancelled));
 
         let failed: ServerEvent = serde_json::from_str(
             r#"{"type":"error","msg":"SHA-256 mismatch","error_stage":"separation","error_model":"BS-RoFormer"}"#,
@@ -2176,7 +2169,7 @@ mod tests {
         let captured: Arc<Mutex<Vec<AnalysisProgressSnapshot>>> = Arc::new(Mutex::new(Vec::new()));
         let captured_clone = Arc::clone(&captured);
         register_analysis_progress_listener(move |snap| {
-            captured_clone.lock().unwrap().push(snap.clone());
+            captured_clone.lock().expect("lock").push(snap.clone());
         });
 
         let running = AnalysisProgressSnapshot::running_initial(hash);
@@ -2210,7 +2203,7 @@ mod tests {
         assert_eq!(completed.error, None);
         publish_progress_snapshot(completed);
 
-        let received = captured.lock().unwrap();
+        let received = captured.lock().expect("lock");
         assert!(
             received
                 .iter()

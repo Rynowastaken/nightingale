@@ -186,11 +186,6 @@ def end_of_song_cleanup() -> None:
     the bulletproof free pass. Safe to call repeatedly.
     """
     try:
-        import parakeet
-        parakeet.free_models()
-    except Exception:
-        pass
-    try:
         import rmvpe_pitch
         rmvpe_pitch.evict_session_cache()
     except Exception:

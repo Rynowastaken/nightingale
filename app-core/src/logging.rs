@@ -40,12 +40,12 @@ impl Default for LogRotationPolicy {
 #[derive(Clone)]
 pub struct RotatingLogWriter {
     file: Arc<Mutex<File>>,
-    path: Arc<PathBuf>,
+    path: Arc<Path>,
 }
 
 impl RotatingLogWriter {
     pub fn path(&self) -> &Path {
-        self.path.as_path()
+        &self.path
     }
 }
 
@@ -174,7 +174,7 @@ pub fn open_rotating_log_file_with_policy(
 
     Some(RotatingLogWriter {
         file: Arc::new(Mutex::new(file)),
-        path: Arc::new(target_path),
+        path: Arc::from(target_path),
     })
 }
 

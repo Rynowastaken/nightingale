@@ -400,7 +400,7 @@ impl Default for AppConfig {
             separator: None,
             backing_vocals_in_karaoke: Some(true),
             rmvpe_pitch_enabled: Some(true),
-            asr_engine: None,
+            asr_engine: Some("qwen".to_string()),
             netease_lyrics_enabled: Some(true),
             align_backend: None,
             vocal_detection_threshold_pct: None,
@@ -466,6 +466,18 @@ impl AppConfig {
         }
         self.config_schema_version = Some(CONFIG_SCHEMA_VERSION);
         true
+    }
+
+    fn normalize_asr(&mut self) -> bool {
+        let changed = self.asr_engine.as_deref() != Some("qwen")
+            || self.whisper_model.is_some()
+            || self.beam_size.is_some()
+            || self.batch_size.is_some();
+        self.asr_engine = Some("qwen".to_string());
+        self.whisper_model = None;
+        self.beam_size = None;
+        self.batch_size = None;
+        changed
     }
 
     fn with_defaults(mut self) -> Self {
@@ -640,6 +652,9 @@ impl AppConfig {
         if config.migrate_settings() {
             should_save = true;
         }
+        if config.normalize_asr() {
+            should_save = true;
+        }
         if allow_db_source_migration && config.migrate_from_library_db() {
             should_save = true;
         }
@@ -660,6 +675,7 @@ impl AppConfig {
             let _ = std::fs::create_dir_all(parent);
         }
         let mut normalized = self.clone();
+        normalized.normalize_asr();
         normalized.normalize_library_sources();
         for entry in &mut normalized.library_sources {
             entry.label = entry.source.display_label();
@@ -691,18 +707,6 @@ impl AppConfig {
         }
     }
 
-    pub fn whisper_model(&self) -> &str {
-        self.whisper_model.as_deref().unwrap_or("large-v3")
-    }
-
-    pub fn beam_size(&self) -> u32 {
-        self.beam_size.unwrap_or(8)
-    }
-
-    pub fn batch_size(&self) -> u32 {
-        self.batch_size.unwrap_or(8)
-    }
-
     pub fn separator(&self) -> &str {
         self.separator.as_deref().unwrap_or("roformer_2stage")
     }
@@ -716,7 +720,7 @@ impl AppConfig {
     }
 
     pub fn asr_engine(&self) -> &str {
-        self.asr_engine.as_deref().unwrap_or("whisper")
+        "qwen"
     }
 
     pub fn netease_lyrics_enabled(&self) -> bool {
@@ -818,17 +822,42 @@ mod migration_tests {
     }
 
     #[test]
-    fn legacy_config_with_asr_verify_lyrics_still_loads_cleanly() {
+    fn legacy_config_with_unknown_fields_still_loads_cleanly() {
         let raw = r#"{
             "separator": "roformer_2stage",
             "align_backend": "mms",
-            "asr_verify_lyrics": true,
+            "legacy_removed_option": true,
             "netease_lyrics_enabled": true
         }"#;
         let cfg: AppConfig =
-            serde_json::from_str(raw).expect("legacy config with asr_verify_lyrics should load");
+            serde_json::from_str(raw).expect("legacy config with unknown fields should load");
         assert_eq!(cfg.separator(), "roformer_2stage");
         assert_eq!(cfg.align_backend(), "mms");
         assert!(cfg.netease_lyrics_enabled());
+    }
+}
+
+#[cfg(test)]
+mod qwen_asr_migration_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_engine_settings_are_migrated() {
+        for old in ["whisper", "parakeet"] {
+            let mut config = AppConfig {
+                asr_engine: Some(old.to_string()),
+                whisper_model: Some("large-v3".to_string()),
+                beam_size: Some(8),
+                batch_size: Some(16),
+                ..Default::default()
+            };
+            assert!(config.normalize_asr());
+            assert_eq!(config.asr_engine(), "qwen");
+            assert_eq!(config.asr_engine.as_deref(), Some("qwen"));
+            assert!(config.whisper_model.is_none());
+            assert!(config.beam_size.is_none());
+            assert!(config.batch_size.is_none());
+            assert!(!config.normalize_asr());
+        }
     }
 }
