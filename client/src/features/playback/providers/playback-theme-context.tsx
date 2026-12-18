@@ -171,7 +171,6 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
   const { data: temporary } = useQuery({
     queryKey: ['temporary-background'],
     queryFn: () => invoke<CustomBackground | null>('get_temporary_background'),
-    refetchInterval: 2000,
   });
   useEffect(() => {
     let cancelled = false;

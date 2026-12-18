@@ -1,3 +1,4 @@
+import { POLL_INTERVAL_NORMAL_MS } from '@/shared/constants/polling';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { toast } from 'sonner';
@@ -14,7 +15,7 @@ export function useSharedAdminSettings() {
   const { data } = useQuery({
     queryKey: SETTINGS,
     queryFn: () => invoke<AdminSettings>('load_remote_admin_settings'),
-    refetchInterval: 4000,
+    refetchInterval: POLL_INTERVAL_NORMAL_MS,
     refetchIntervalInBackground: true,
     retry: false,
   });

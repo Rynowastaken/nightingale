@@ -8,7 +8,7 @@ import { t } from '@/i18n';
 import type { BackgroundFit } from '@/types/BackgroundFit';
 import type { CustomBackground as CustomBackgroundDefinition } from '@/types/CustomBackground';
 
-import { ShaderVisualizer } from './shader-visualizer';
+import { LazyShaderVisualizer as ShaderVisualizer } from './lazy-shader-visualizer';
 
 const SURFACE_CLASS = 'pointer-events-none absolute inset-0 size-full object-cover';
 

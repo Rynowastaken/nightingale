@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { listen } from '@/bridge/runtime';
 
 import { onAnalysisProgress } from '@/bridge/analysis';
@@ -13,6 +13,7 @@ import {
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { useConfig } from '@/shared/config/use-config';
+import { POLL_INTERVAL_FAST_MS, POLL_INTERVAL_IDLE_MS } from '@/shared/constants/polling';
 import { ANALYSIS_QUEUE, SONGS, SONGS_META, MENU } from '@/shared/query-keys';
 import type { AnalysisQueue } from '@/types/AnalysisQueue';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
@@ -20,7 +21,6 @@ import type { LoadSongsParams } from '@/types/LoadSongsParams';
 import type { SongsMeta } from '@/types/SongsMeta';
 
 const PAGE_SIZE = 25;
-const DEFAULT_REFETCH_INTERVAL = 2500;
 
 type RawLibraryFilter = Pick<
   ReturnType<typeof useLibraryFilter>,
@@ -50,7 +50,7 @@ const buildLibraryMenuFilters = (filter: RawLibraryFilter): LibraryMenuFilters =
 
 export const useSongsMeta = () => {
   const queryClient = useQueryClient();
-  const [prevMatched, setPrevMatched] = useState(true);
+  const prevMetaRef = useRef<{ count: number; processed: number } | null>(null);
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
@@ -68,19 +68,15 @@ export const useSongsMeta = () => {
   return useQuery({
     queryKey: SONGS_META,
     queryFn: loadSongsMeta,
-    refetchInterval: DEFAULT_REFETCH_INTERVAL,
+    refetchInterval: (data) =>
+      data && data.count === data.processed_count ? POLL_INTERVAL_IDLE_MS : POLL_INTERVAL_FAST_MS,
     ...(preloaded !== undefined ? { initialData: preloaded } : {}),
     onSuccess: ({ count, processed_count }: SongsMeta) => {
-      if (count !== processed_count) {
-        setPrevMatched(false);
+      const prev = prevMetaRef.current;
+      prevMetaRef.current = { count, processed: processed_count };
+      if (prev !== null && (prev.processed !== processed_count || prev.count !== count)) {
         void queryClient.invalidateQueries({ queryKey: SONGS });
         void queryClient.invalidateQueries({ queryKey: MENU });
-      } else {
-        if (!prevMatched) {
-          setPrevMatched(true);
-          void queryClient.invalidateQueries({ queryKey: SONGS });
-          void queryClient.invalidateQueries({ queryKey: MENU });
-        }
       }
     },
   });
@@ -179,7 +175,7 @@ export const useAnalysisQueue = () => {
       persistAnalysisProgress(merged.progress);
       return merged;
     },
-    refetchInterval: 2500,
+    refetchInterval: POLL_INTERVAL_FAST_MS,
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
     onSuccess: (data: AnalysisQueue) => {

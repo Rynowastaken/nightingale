@@ -1,3 +1,4 @@
+import { POLL_INTERVAL_REALTIME_MS } from '@/shared/constants/polling';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
@@ -11,7 +12,7 @@ export const LogViewer = () => {
   const { data } = useQuery({
     queryKey: LOG,
     queryFn: readLog,
-    refetchInterval: 2000,
+    refetchInterval: POLL_INTERVAL_REALTIME_MS,
   });
   const containerRef = useRef<HTMLPreElement>(null);
 

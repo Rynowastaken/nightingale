@@ -13,7 +13,7 @@ import type { PitchSeries } from '@/features/playback/lib/pitch/state';
 import { usePlaybackMicState } from '@/features/playback/providers/playback-mic-context';
 import { playerColorOption } from '@/shared/player-colors';
 
-import { ShaderVisualizer } from './shader-visualizer';
+import { LazyShaderVisualizer as ShaderVisualizer } from './lazy-shader-visualizer';
 
 type PitchGuideBackgroundProps = {
   shaderIndex: number;

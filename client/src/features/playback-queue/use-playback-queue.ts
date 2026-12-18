@@ -1,3 +1,4 @@
+import { POLL_INTERVAL_SLOW_MS } from '@/shared/constants/polling';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect } from 'react';
 import { toast } from 'sonner';
@@ -26,7 +27,7 @@ export function usePlaybackQueueQuery(remote = false) {
   const query = useQuery({
     queryKey: PLAYBACK_QUEUE,
     queryFn: loadPlaybackQueue,
-    refetchInterval: remote ? 5000 : false,
+    refetchInterval: remote ? POLL_INTERVAL_SLOW_MS : false,
   });
 
   useEffect(() => {

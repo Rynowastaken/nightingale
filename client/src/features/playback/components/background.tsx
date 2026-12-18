@@ -14,7 +14,7 @@ import { BackgroundLifecycleContext, useBackgroundLifecycle } from './background
 import { CustomBackground } from './custom-background';
 import { PitchGuideBackground } from './pitch-guide-background';
 import { PixabayVideo } from './pixabay-video';
-import { ShaderVisualizer } from './shader-visualizer';
+import { LazyShaderVisualizer as ShaderVisualizer } from './lazy-shader-visualizer';
 import { SourceVideo } from './source-video';
 import { PITCH_GUIDE_SHADER_ID, themeKey } from './theme';
 

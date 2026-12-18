@@ -10,6 +10,8 @@ import type { SongSortColumn } from '@/types/SongSortColumn';
 
 import { songKey } from '../../song/song-key';
 import { SONG_COLUMNS, type SongColumn } from '../song-columns';
+
+const SONG_COLUMNS_NO_SOURCE = SONG_COLUMNS.filter((column) => column.id !== 'source');
 import type { SongItemProps, SongListActions } from '../types';
 import { SongTableRow } from './song-table-row';
 
@@ -95,9 +97,7 @@ export const SongTable = ({
   const bestScores = useBestScoresBySongForActiveProfile();
   const { data: config } = useConfig();
   const columns =
-    (config?.library_sources.length ?? 0) > 1
-      ? SONG_COLUMNS
-      : SONG_COLUMNS.filter((column) => column.id !== 'source');
+    (config?.library_sources.length ?? 0) > 1 ? SONG_COLUMNS : SONG_COLUMNS_NO_SOURCE;
 
   return (
     <table className="w-full border-separate border-spacing-0 text-xs">

@@ -1,21 +1,15 @@
 import './app.css';
 
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router';
 
-import { isTauri } from '@/bridge/runtime';
-import { HostAdminSetup } from '@/features/remote/host-admin-setup';
 import { UPDATES_SUPPORTED } from '@/bridge/platform';
 import { loadInterfaceLanguage } from '@/bridge/remote-control';
-import { LibraryPage } from '@/features/library/library-page';
-import { MenuLayout } from '@/features/menu/menu';
+import { isTauri } from '@/bridge/runtime';
 import { MenuFocusProvider } from '@/features/menu/providers/menu-focus-context';
-import { Playback } from '@/features/playback/playback';
-import { RemoteAdminPage } from '@/features/remote/remote-admin';
-import { RemoteQueuePage } from '@/features/remote/remote-queue';
+import { HostAdminSetup } from '@/features/remote/host-admin-setup';
 import { ToolBootstrapIndicator } from '@/features/settings/components/tool-bootstrap-indicator';
-import { SettingsPage } from '@/features/settings/settings';
 import { useUpdate } from '@/features/updates/queries/use-update';
 import { syncLanguagePreference, useTranslation } from '@/i18n';
 import { Toaster } from '@/shared/components/ui/sonner';
@@ -27,7 +21,33 @@ import { REMOTE_LANGUAGE } from '@/shared/query-keys';
 import { NavInputProvider } from './providers/nav-input-context';
 import { ThemeProvider } from './providers/theme-context';
 
-const queryClient = new QueryClient();
+const LibraryPage = lazy(() =>
+  import('@/features/library/library-page').then((m) => ({ default: m.LibraryPage })),
+);
+const MenuLayout = lazy(() =>
+  import('@/features/menu/menu').then((m) => ({ default: m.MenuLayout })),
+);
+const Playback = lazy(() =>
+  import('@/features/playback/playback').then((m) => ({ default: m.Playback })),
+);
+const SettingsPage = lazy(() =>
+  import('@/features/settings/settings').then((m) => ({ default: m.SettingsPage })),
+);
+const RemoteQueuePage = lazy(() =>
+  import('@/features/remote/remote-queue').then((m) => ({ default: m.RemoteQueuePage })),
+);
+const RemoteAdminPage = lazy(() =>
+  import('@/features/remote/remote-admin').then((m) => ({ default: m.RemoteAdminPage })),
+);
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
 
 /**
  * The phone page skips the desktop shell: it has no host config, no window
@@ -47,13 +67,15 @@ const InnerWrapper = () => (
     <MenuFocusProvider>
       <BrowserRouter>
         <TauriAppShell>
-          <Routes>
-            <Route path="/" element={<MenuLayout />}>
-              <Route index element={<LibraryPage />} />
-              <Route path="settings" element={<SettingsPage />} />
-            </Route>
-            <Route path="/playback" element={<Playback />} />
-          </Routes>
+          <Suspense fallback={null}>
+            <Routes>
+              <Route path="/" element={<MenuLayout />}>
+                <Route index element={<LibraryPage />} />
+                <Route path="settings" element={<SettingsPage />} />
+              </Route>
+              <Route path="/playback" element={<Playback />} />
+            </Routes>
+          </Suspense>
         </TauriAppShell>
       </BrowserRouter>
     </MenuFocusProvider>
@@ -89,10 +111,12 @@ const RemoteShell = () => (
     <RemoteLanguageSync />
     <TooltipProvider>
       <BrowserRouter>
-        <Routes>
-          <Route path="/q" element={<RemoteQueuePage />} />
-          <Route path="/admin" element={<RemoteAdminPage />} />
-        </Routes>
+        <Suspense fallback={null}>
+          <Routes>
+            <Route path="/q" element={<RemoteQueuePage />} />
+            <Route path="/admin" element={<RemoteAdminPage />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
       <Toaster />
     </TooltipProvider>

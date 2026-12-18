@@ -1,3 +1,4 @@
+import { POLL_INTERVAL_SLOW_MS } from '@/shared/constants/polling';
 import { useQuery } from '@tanstack/react-query';
 
 import { calculateCacheStats } from '@/bridge/cache';
@@ -7,5 +8,5 @@ export const useCacheStats = () =>
   useQuery({
     queryKey: CACHE_STATS,
     queryFn: calculateCacheStats,
-    refetchInterval: 5000,
+    refetchInterval: POLL_INTERVAL_SLOW_MS,
   });
