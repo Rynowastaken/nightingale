@@ -35,12 +35,26 @@ export default defineConfig(async () => ({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom', 'react-router'],
-          'vendor-radix': ['radix-ui'],
-          'vendor-query': ['@tanstack/react-query'],
-          'vendor-three': ['three', '@react-three/fiber'],
-          'vendor-dnd': ['@dnd-kit/core', '@dnd-kit/sortable', '@dnd-kit/utilities'],
+        // Rolldown (Vite 8) only accepts the function form of manualChunks.
+        manualChunks(id: string) {
+          const chunkByPackage: Record<string, string> = {
+            react: 'vendor-react',
+            'react-dom': 'vendor-react',
+            'react-router': 'vendor-react',
+            'radix-ui': 'vendor-radix',
+            '@tanstack/react-query': 'vendor-query',
+            three: 'vendor-three',
+            '@react-three/fiber': 'vendor-three',
+            '@dnd-kit/core': 'vendor-dnd',
+            '@dnd-kit/sortable': 'vendor-dnd',
+            '@dnd-kit/utilities': 'vendor-dnd',
+          };
+          for (const [pkg, chunk] of Object.entries(chunkByPackage)) {
+            if (id.includes(`/node_modules/${pkg}/`)) {
+              return chunk;
+            }
+          }
+          return undefined;
         },
       },
     },

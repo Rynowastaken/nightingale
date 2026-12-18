@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircleIcon, InfoIcon, KeyRoundIcon, ShieldCheckIcon } from 'lucide-react';
-import { useState } from 'react';
+import { AlertCircleIcon, InfoIcon, KeyRoundIcon, RefreshCwIcon } from 'lucide-react';
+import { useEffect, useState } from 'react';
 
 import {
   clearPlatformAuth,
@@ -13,6 +13,7 @@ import {
 } from '@/bridge/online-auth';
 import { t, useTranslation } from '@/i18n';
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert';
+import { Button } from '@/shared/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -24,10 +25,12 @@ import { Separator } from '@/shared/components/ui/separator';
 import { Spinner } from '@/shared/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui/tabs';
 import { ONLINE_AUTH_BROWSERS, ONLINE_AUTH_OVERVIEW } from '@/shared/query-keys';
+import { cn } from '@/shared/utils/cn';
 import type { DetectedBrowser } from '@/types/DetectedBrowser';
 import type { OnlineAuthOverview } from '@/types/OnlineAuthOverview';
 import type { OnlineAuthTestResult } from '@/types/OnlineAuthTestResult';
 import type { OnlineVideoPlatform } from '@/types/OnlineVideoPlatform';
+import type { PlatformAuthRecord } from '@/types/PlatformAuthRecord';
 
 import { BilibiliQrSection } from './online-auth/bilibili-qr-section';
 import { BrowserCookiesSection } from './online-auth/browser-cookies-section';

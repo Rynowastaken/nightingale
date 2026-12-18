@@ -1,4 +1,4 @@
-import { AlertCircleIcon, RefreshCwIcon, Trash2Icon } from 'lucide-react';
+import { AlertCircleIcon, CheckCircle2Icon, ShieldCheckIcon, Trash2Icon } from 'lucide-react';
 
 import { t } from '@/i18n';
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert';

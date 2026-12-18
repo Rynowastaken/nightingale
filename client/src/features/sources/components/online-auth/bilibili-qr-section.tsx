@@ -1,18 +1,27 @@
-import { AlertCircleIcon, CheckCircle2Icon, QrCodeIcon, RefreshCwIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  AlertCircleIcon,
+  AlertTriangleIcon,
+  CheckCircle2Icon,
+  QrCodeIcon,
+  RefreshCwIcon,
+  XIcon,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
 import {
   cancelBilibiliQrLogin,
-  parseOnlineImportError,
   pollBilibiliQrLogin,
   startBilibiliQrLogin,
 } from '@/bridge/online-auth';
 import { t } from '@/i18n';
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert';
+import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
 import { Spinner } from '@/shared/components/ui/spinner';
+import { cn } from '@/shared/utils/cn';
 import type { BilibiliQrPollStatus } from '@/types/BilibiliQrPollStatus';
 import type { BilibiliQrStart } from '@/types/BilibiliQrStart';
+import type { PlatformAuthRecord } from '@/types/PlatformAuthRecord';
 
 import { formatCountdown, isQrPollingActive, QR_POLL_INTERVAL_MS } from './shared';
 

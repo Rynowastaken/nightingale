@@ -4,9 +4,9 @@ import { parseOnlineImportError, type ParsedOnlineImportError } from '@/bridge/o
 import { formatDate, t } from '@/i18n';
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert';
 import { Badge } from '@/shared/components/ui/badge';
-import { cn } from '@/shared/utils/cn';
 import type { BilibiliQrPollStatus } from '@/types/BilibiliQrPollStatus';
 import type { OnlineAuthStatus } from '@/types/OnlineAuthStatus';
+import type { OnlineAuthTestResult } from '@/types/OnlineAuthTestResult';
 import type { OnlineVideoPlatform } from '@/types/OnlineVideoPlatform';
 import type { PlatformAuthRecord } from '@/types/PlatformAuthRecord';
 

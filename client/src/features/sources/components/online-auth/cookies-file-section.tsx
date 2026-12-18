@@ -4,7 +4,6 @@ import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { t } from '@/i18n';
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert';
 import { Button } from '@/shared/components/ui/button';
-import { Spinner } from '@/shared/components/ui/spinner';
 import { cn } from '@/shared/utils/cn';
 import type { OnlineVideoPlatform } from '@/types/OnlineVideoPlatform';
 

@@ -1,13 +1,11 @@
-import { CheckCircle2Icon, GlobeIcon, MonitorIcon } from 'lucide-react';
-import { useState } from 'react';
+import { GlobeIcon, MonitorIcon, RefreshCwIcon } from 'lucide-react';
 
 import { t } from '@/i18n';
-import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert';
-import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
 import { Spinner } from '@/shared/components/ui/spinner';
 import { cn } from '@/shared/utils/cn';
 import type { DetectedBrowser } from '@/types/DetectedBrowser';
+import type { OnlineVideoPlatform } from '@/types/OnlineVideoPlatform';
 import type { PlatformAuthRecord } from '@/types/PlatformAuthRecord';
 
 function BrowserItemCard({
