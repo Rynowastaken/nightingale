@@ -84,6 +84,13 @@ def ctc_align(
             blank_id = code
 
     # 1. Preprocess to keep only characters in the model dictionary.
+    punkt_lang = PUNKT_LANGUAGES.get(model_lang, "english")
+    try:
+        sentence_splitter = nltk_load(f"tokenizers/punkt_tab/{punkt_lang}.pickle")
+    except LookupError:
+        nltk.download("punkt_tab", quiet=True)
+        sentence_splitter = nltk_load(f"tokenizers/punkt_tab/{punkt_lang}.pickle")
+
     total_segments = len(transcript)
     segment_data: dict[int, dict] = {}
     for sdx, segment in enumerate(transcript):
@@ -114,17 +121,12 @@ def ctc_align(
 
         clean_wdx = list(range(len(text.split(" ") if model_lang not in LANGUAGES_WITHOUT_SPACES else text)))
 
-        punkt_lang = PUNKT_LANGUAGES.get(model_lang, "english")
-        try:
-            sentence_splitter = nltk_load(f"tokenizers/punkt_tab/{punkt_lang}.pickle")
-        except LookupError:
-            nltk.download("punkt_tab", quiet=True)
-            sentence_splitter = nltk_load(f"tokenizers/punkt_tab/{punkt_lang}.pickle")
         sentence_spans = list(sentence_splitter.span_tokenize(text))
 
         segment_data[sdx] = {
             "clean_char": clean_char,
             "clean_cdx": clean_cdx,
+            "clean_cdx_pos": {c: pos for pos, c in enumerate(clean_cdx)},
             "clean_wdx": clean_wdx,
             "sentence_spans": sentence_spans,
         }
@@ -214,10 +216,12 @@ def ctc_align(
         # 3. Assign timestamps to aligned characters (identical to WhisperX).
         char_segments_arr = []
         word_idx = 0
+        clean_cdx_pos = segment_data[sdx]["clean_cdx_pos"]
         for cdx, char in enumerate(text):
             start, end, score = None, None, None
-            if cdx in segment_data[sdx]["clean_cdx"]:
-                char_seg = char_segments[segment_data[sdx]["clean_cdx"].index(cdx)]
+            pos = clean_cdx_pos.get(cdx)
+            if pos is not None:
+                char_seg = char_segments[pos]
                 start = round(char_seg["start"] * ratio + t1, 3)
                 end = round(char_seg["end"] * ratio + t1, 3)
                 score = round(char_seg["score"], 3)

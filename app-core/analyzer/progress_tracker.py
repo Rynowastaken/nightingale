@@ -220,6 +220,8 @@ class JobProgressContext:
         self._last_event: ProgressEvent | None = None
         self._current_stage: str | None = None
         self._current_model: str | None = None
+        self._stage_pcts: dict[str, float] = {}
+        self._max_overall_pct: int = 0
         self._stop_event = threading.Event()
         self._heartbeat_thread: threading.Thread | None = None
 
@@ -289,9 +291,31 @@ class JobProgressContext:
             else:
                 resolved_indeterminate = bool(indeterminate)
 
+            if resolved_stage in STAGE_OVERALL_RANGES and computed_stage_pct is not None:
+                clamped_stage = max(0.0, min(100.0, float(computed_stage_pct)))
+                prev_stage = self._stage_pcts.get(resolved_stage, 0.0)
+                if clamped_stage > prev_stage:
+                    self._stage_pcts[resolved_stage] = clamped_stage
+            elif resolved_stage in STAGE_OVERALL_RANGES and stage_status == "completed":
+                self._stage_pcts[resolved_stage] = 100.0
+
             resolved_pct = pct
             if resolved_pct is None and not resolved_indeterminate:
-                resolved_pct = compute_overall_percent(resolved_stage, computed_stage_pct)
+                if resolved_stage == "model":
+                    resolved_pct = compute_overall_percent("model", computed_stage_pct)
+                elif resolved_stage in STAGE_OVERALL_RANGES and computed_stage_pct is not None:
+                    weighted = sum(
+                        (hi - lo) * (self._stage_pcts.get(st, 0.0) / 100.0)
+                        for st, (lo, hi) in STAGE_OVERALL_RANGES.items()
+                    )
+                    single = compute_overall_percent(resolved_stage, computed_stage_pct) or 0
+                    resolved_pct = max(int(round(weighted)), single)
+                else:
+                    resolved_pct = compute_overall_percent(resolved_stage, computed_stage_pct)
+
+            if resolved_pct is not None and resolved_stage != "model":
+                resolved_pct = max(self._max_overall_pct, min(100, int(resolved_pct)))
+                self._max_overall_pct = resolved_pct
 
             now_ms = self._wall_clock_ms()
             elapsed = self.elapsed_ms()

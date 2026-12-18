@@ -286,6 +286,24 @@ def _resolve_stem_output(output_files: list[str], work_dir: str, tag: str) -> st
     return None
 
 
+def _gpu_model_ctx(name: str):
+    """Return gpu.gpu_model(name) when torch/gpu is available, else a no-op context."""
+    try:
+        from gpu import gpu_model
+        return gpu_model(name)
+    except Exception:
+        from contextlib import nullcontext
+        return nullcontext([])
+
+
+def _hard_free_gpu(tag: str = "") -> None:
+    try:
+        from gpu import hard_free_gpu
+        hard_free_gpu(tag)
+    except Exception:
+        pass
+
+
 def _run_melband_roformer(
     audio_path: str,
     work_dir: str,
@@ -301,22 +319,24 @@ def _run_melband_roformer(
 
     stage1_dir = os.path.join(work_dir, "stage1_melband")
     os.makedirs(stage1_dir, exist_ok=True)
-    separator = Separator(
-        model_file_dir=str(model_dir),
-        output_dir=stage1_dir,
-        output_format="WAV",
-    )
-    separator.load_model("MelBandRoformer.ckpt")
-    emit_stage_progress(
-        "separation",
-        f"Separating vocals/instrumental ({spec.name})...",
-        stage_pct=None,
-        indeterminate=True,
-        substage="processing",
-        model_id=spec.id,
-        model_name=spec.name,
-    )
-    outputs = separator.separate(audio_path)
+    with _gpu_model_ctx("melband_roformer") as held:
+        separator = Separator(
+            model_file_dir=str(model_dir),
+            output_dir=stage1_dir,
+            output_format="WAV",
+        )
+        held.append(separator)
+        separator.load_model("MelBandRoformer.ckpt")
+        emit_stage_progress(
+            "separation",
+            f"Separating vocals/instrumental ({spec.name})...",
+            stage_pct=None,
+            indeterminate=True,
+            substage="processing",
+            model_id=spec.id,
+            model_name=spec.name,
+        )
+        outputs = separator.separate(audio_path)
 
     vocals = _resolve_stem_output(outputs, stage1_dir, "vocals")
     instrumental = _resolve_stem_output(outputs, stage1_dir, "instrumental")
@@ -340,22 +360,24 @@ def _run_bs_roformer_karaoke(
 
     stage2_dir = os.path.join(work_dir, "stage2_bsroformer")
     os.makedirs(stage2_dir, exist_ok=True)
-    separator = Separator(
-        model_file_dir=str(model_dir),
-        output_dir=stage2_dir,
-        output_format="WAV",
-    )
-    separator.load_model("bs_roformer_karaoke_frazer_becruily.ckpt")
-    emit_stage_progress(
-        "separation",
-        f"Isolating lead vocals ({spec.name})...",
-        stage_pct=None,
-        indeterminate=True,
-        substage="processing",
-        model_id=spec.id,
-        model_name=spec.name,
-    )
-    outputs = separator.separate(audio_path)
+    with _gpu_model_ctx("bs_roformer_karaoke") as held:
+        separator = Separator(
+            model_file_dir=str(model_dir),
+            output_dir=stage2_dir,
+            output_format="WAV",
+        )
+        held.append(separator)
+        separator.load_model("bs_roformer_karaoke_frazer_becruily.ckpt")
+        emit_stage_progress(
+            "separation",
+            f"Isolating lead vocals ({spec.name})...",
+            stage_pct=None,
+            indeterminate=True,
+            substage="processing",
+            model_id=spec.id,
+            model_name=spec.name,
+        )
+        outputs = separator.separate(audio_path)
 
     lead = _resolve_stem_output(outputs, stage2_dir, "vocals") or _resolve_stem_output(
         outputs, stage2_dir, "lead"
@@ -414,6 +436,7 @@ def separate_roformer_2stage(
     except ModelDownloadCancelledError:
         raise
     except (ImportError, ModelUnavailableError, Exception) as exc:
+        _hard_free_gpu("melband_roformer_fallback")
         msg = f"Mel-Band RoFormer unavailable ({exc}); trying Demucs fallback."
         warnings.append(msg)
         stage1_errors.append(f"melband_roformer: {exc}")
@@ -480,6 +503,7 @@ def separate_roformer_2stage(
         except ModelDownloadCancelledError:
             raise
         except (ImportError, ModelUnavailableError, Exception) as exc:
+            _hard_free_gpu("bs_roformer_fallback")
             warnings.append(
                 f"Stage 2 BS-RoFormer lead split failed ({exc}); preserving Stage 1 stems."
             )

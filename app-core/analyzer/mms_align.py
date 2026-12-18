@@ -485,91 +485,110 @@ def _run_hf_ctc_backend(
     configure_clean_ml_logging()
     emit_model_loading(spec.id, spec.name, stage="alignment")
     run_device = device if device == "cuda" and torch.cuda.is_available() else "cpu"
-    with suppress_transformers_load_report():
-        processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True)
-        model = AutoModelForCTC.from_pretrained(str(model_dir), local_files_only=True).to(run_device)
-    model.eval()
 
-    vocab = processor.tokenizer.get_vocab()
-    blank_id = int(getattr(processor.tokenizer, "pad_token_id", 0) or 0)
-    samples = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
+    try:
+        from gpu import gpu_model as _gpu_model, hard_free_gpu as _hard_free_gpu
+    except Exception:
+        from contextlib import nullcontext as _nullcontext
+        _gpu_model = lambda _name: _nullcontext([])
+        _hard_free_gpu = lambda _tag="": None
 
-    all_line_chars: list[list[dict[str, Any]]] = []
-    total_lines = len(lines)
-    emit_stage_progress(
-        "alignment",
-        f"Aligning lyrics (0/{total_lines} lines)...",
-        stage_pct=0.0 if total_lines > 0 else 100.0,
-        indeterminate=False,
-        items_done=0,
-        items_total=total_lines,
-        substage="processing",
-    )
-    for line_idx, (line, (win_start, win_end)) in enumerate(zip(lines, windows)):
-        if model_manager.default_cancel_event is not None and model_manager.default_cancel_event.is_set():
-            raise ModelDownloadCancelledError(model_id)
-        s_idx = max(0, int(round(win_start * sr)))
-        e_idx = min(samples.shape[0], int(round(win_end * sr)))
-        seg_audio = samples[s_idx:e_idx]
-        if seg_audio.size < 400:
-            all_line_chars.append(_proportional_char_align(line, win_start, win_end, score=0.4))
-            continue
+    def _run_on(target_device: str) -> list[list[dict[str, Any]]]:
+        with _gpu_model(f"hf_ctc_{backend}") as held:
+            with suppress_transformers_load_report():
+                processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True)
+                model = AutoModelForCTC.from_pretrained(str(model_dir), local_files_only=True).to(target_device)
+            held.append(model)
+            model.eval()
 
-        inputs = processor(seg_audio, sampling_rate=sr, return_tensors="pt")
-        with torch.no_grad():
-            logits = model(inputs.input_values.to(run_device)).logits[0]
-            log_probs = torch.log_softmax(logits, dim=-1).cpu().numpy()
+            vocab = processor.tokenizer.get_vocab()
+            blank_id = int(getattr(processor.tokenizer, "pad_token_id", 0) or 0)
+            samples = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
 
-        lyric_positions = [i for i, ch in enumerate(line) if classify_char_kind(ch) == "lyric"]
-        token_ids = [int(vocab.get(line[i].lower(), vocab.get("<unk>", 1))) for i in lyric_positions]
-        if not token_ids:
-            all_line_chars.append(_proportional_char_align(line, win_start, win_end, score=0.0))
-            continue
+            all_line_chars: list[list[dict[str, Any]]] = []
+            total_lines = len(lines)
+            emit_stage_progress(
+                "alignment",
+                f"Aligning lyrics (0/{total_lines} lines)...",
+                stage_pct=0.0 if total_lines > 0 else 100.0,
+                indeterminate=False,
+                items_done=0,
+                items_total=total_lines,
+                substage="processing",
+            )
+            for line_idx, (line, (win_start, win_end)) in enumerate(zip(lines, windows)):
+                if model_manager.default_cancel_event is not None and model_manager.default_cancel_event.is_set():
+                    raise ModelDownloadCancelledError(model_id)
+                s_idx = max(0, int(round(win_start * sr)))
+                e_idx = min(samples.shape[0], int(round(win_end * sr)))
+                seg_audio = samples[s_idx:e_idx]
+                if seg_audio.size < 400:
+                    all_line_chars.append(_proportional_char_align(line, win_start, win_end, score=0.4))
+                    continue
 
-        spans = ctc_viterbi_align(log_probs, token_ids, blank_id=blank_id)
-        frame_dur = (win_end - win_start) / max(1, log_probs.shape[0])
-        pos_map = {
-            pos: (win_start + sf * frame_dur, win_start + ef * frame_dur, prob)
-            for pos, (sf, ef, prob) in zip(lyric_positions, spans)
-        }
-        chars: list[dict[str, Any]] = []
-        cursor = win_start
-        for i, ch in enumerate(line):
-            kind = classify_char_kind(ch)
-            if i in pos_map:
-                cs, ce, prob = pos_map[i]
-                cursor = ce
-                chars.append(
-                    {
-                        "char": ch,
-                        "start": round(cs, 3),
-                        "end": round(ce, 3),
-                        "score": round(prob, 4),
-                        "kind": kind,
-                    }
+                inputs = processor(seg_audio, sampling_rate=sr, return_tensors="pt")
+                with torch.no_grad():
+                    logits = model(inputs.input_values.to(target_device)).logits[0]
+                    log_probs = torch.log_softmax(logits, dim=-1).cpu().numpy()
+
+                lyric_positions = [i for i, ch in enumerate(line) if classify_char_kind(ch) == "lyric"]
+                token_ids = [int(vocab.get(line[i].lower(), vocab.get("<unk>", 1))) for i in lyric_positions]
+                if not token_ids:
+                    all_line_chars.append(_proportional_char_align(line, win_start, win_end, score=0.0))
+                    continue
+
+                spans = ctc_viterbi_align(log_probs, token_ids, blank_id=blank_id)
+                frame_dur = (win_end - win_start) / max(1, log_probs.shape[0])
+                pos_map = {
+                    pos: (win_start + sf * frame_dur, win_start + ef * frame_dur, prob)
+                    for pos, (sf, ef, prob) in zip(lyric_positions, spans)
+                }
+                chars: list[dict[str, Any]] = []
+                cursor = win_start
+                for i, ch in enumerate(line):
+                    kind = classify_char_kind(ch)
+                    if i in pos_map:
+                        cs, ce, prob = pos_map[i]
+                        cursor = ce
+                        chars.append(
+                            {
+                                "char": ch,
+                                "start": round(cs, 3),
+                                "end": round(ce, 3),
+                                "score": round(prob, 4),
+                                "kind": kind,
+                            }
+                        )
+                    else:
+                        chars.append(
+                            {
+                                "char": ch,
+                                "start": round(cursor, 3),
+                                "end": round(cursor, 3),
+                                "score": 0.0,
+                                "kind": kind,
+                            }
+                        )
+                all_line_chars.append(chars)
+                done_lines = line_idx + 1
+                emit_stage_progress(
+                    "alignment",
+                    f"Aligning lyrics ({done_lines}/{total_lines} lines)...",
+                    stage_pct=compute_percent(done_lines, total_lines),
+                    indeterminate=False,
+                    items_done=done_lines,
+                    items_total=total_lines,
+                    substage="processing",
                 )
-            else:
-                chars.append(
-                    {
-                        "char": ch,
-                        "start": round(cursor, 3),
-                        "end": round(cursor, 3),
-                        "score": 0.0,
-                        "kind": kind,
-                    }
-                )
-        all_line_chars.append(chars)
-        done_lines = line_idx + 1
-        emit_stage_progress(
-            "alignment",
-            f"Aligning lyrics ({done_lines}/{total_lines} lines)...",
-            stage_pct=compute_percent(done_lines, total_lines),
-            indeterminate=False,
-            items_done=done_lines,
-            items_total=total_lines,
-            substage="processing",
-        )
-    return all_line_chars
+            return all_line_chars
+
+    try:
+        return _run_on(run_device)
+    except RuntimeError:
+        if run_device != "cpu":
+            _hard_free_gpu(f"hf_ctc_{backend}_oom_fallback")
+            return _run_on("cpu")
+        raise
 
 
 def align_lines_with_fallback(

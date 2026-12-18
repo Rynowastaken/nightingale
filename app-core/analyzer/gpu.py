@@ -190,4 +190,9 @@ def end_of_song_cleanup() -> None:
         parakeet.free_models()
     except Exception:
         pass
+    try:
+        import rmvpe_pitch
+        rmvpe_pitch.evict_session_cache()
+    except Exception:
+        pass
     hard_free_gpu("end_of_song")

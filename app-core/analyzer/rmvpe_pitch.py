@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -437,17 +438,76 @@ def _autocorr_f0_100hz(audio_16k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return f0, conf
 
 
+class RmvpeSessionCache:
+    """Thread-safe LRU=1 session cache for realtime ``score_voice_chunk`` RMVPE inference."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key: tuple[str, str] | None = None
+        self._model: Any = None
+
+    def get_or_load(self, ckpt_path: Path, target_device: str, loader: Callable[[str, str], Any]) -> Any:
+        key = (str(ckpt_path), str(target_device))
+        with self._lock:
+            if self._key == key and self._model is not None:
+                return self._model
+            self._evict_locked()
+            model = loader(str(ckpt_path), str(target_device))
+            self._key = key
+            self._model = model
+            return model
+
+    def _evict_locked(self) -> None:
+        if self._model is not None:
+            try:
+                from gpu import move_to_cpu
+                move_to_cpu(self._model)
+            except Exception:
+                pass
+            self._model = None
+            self._key = None
+
+    def evict(self) -> None:
+        with self._lock:
+            self._evict_locked()
+
+
+_SESSION_CACHE = RmvpeSessionCache()
+
+
+def evict_session_cache() -> None:
+    """Evict the cached realtime RMVPE model (called on end-of-song cleanup or OOM)."""
+    _SESSION_CACHE.evict()
+
+
+def _gpu_model_ctx(name: str):
+    try:
+        from gpu import gpu_model
+        return gpu_model(name)
+    except Exception:
+        from contextlib import nullcontext
+        return nullcontext([])
+
+
+def _hard_free_gpu(tag: str = "") -> None:
+    try:
+        from gpu import hard_free_gpu
+        hard_free_gpu(tag)
+    except Exception:
+        pass
+
+
 def _run_rmvpe_torch(
     audio_16k: np.ndarray,
     ckpt_path: Path,
     device: str,
+    *,
+    use_session_cache: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, str]:
-    """Run RMVPE checkpoint via PyTorch with automatic CPU fallback on CUDA/MPS OOM."""
+    """Run RMVPE checkpoint via PyTorch with ``gpu_model`` cleanup and CPU OOM fallback."""
     import torch
 
-    def _infer_on(target_device: str) -> tuple[np.ndarray, np.ndarray]:
-        model = torch.jit.load(str(ckpt_path), map_location=target_device)
-        model.eval()
+    def _run_model(model: Any, target_device: str) -> tuple[np.ndarray, np.ndarray]:
         with torch.no_grad():
             tensor = torch.from_numpy(np.asarray(audio_16k, dtype=np.float32)).to(target_device)
             if tensor.ndim == 1:
@@ -463,12 +523,29 @@ def _run_rmvpe_torch(
             conf_arr = (f0_arr > 0.0).astype(np.float64)
             return f0_arr, conf_arr
 
+    def _load_jit(path_str: str, target_device: str) -> Any:
+        m = torch.jit.load(path_str, map_location=target_device)
+        m.eval()
+        return m
+
+    def _infer_on(target_device: str) -> tuple[np.ndarray, np.ndarray]:
+        if use_session_cache:
+            model = _SESSION_CACHE.get_or_load(ckpt_path, target_device, _load_jit)
+            return _run_model(model, target_device)
+        with _gpu_model_ctx("rmvpe") as held:
+            model = _load_jit(str(ckpt_path), target_device)
+            held.append(model)
+            return _run_model(model, target_device)
+
     requested = device or "cpu"
     try:
         f0, conf = _infer_on(requested)
         return f0, conf, requested
     except RuntimeError:
         if requested != "cpu":
+            if use_session_cache:
+                evict_session_cache()
+            _hard_free_gpu("rmvpe_oom_fallback")
             f0, conf = _infer_on("cpu")
             return f0, conf, "cpu"
         raise
@@ -480,6 +557,7 @@ def extract_f0_100hz(
     *,
     model_manager: ModelManager | None = None,
     rmvpe_fn: Callable[..., Any] | None = None,
+    use_session_cache: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, str]:
     """Extract 100 Hz F0 and confidence from 16 kHz mono audio.
 
@@ -517,7 +595,7 @@ def extract_f0_100hz(
             ckpt_path = model_dir / "rmvpe.pt"
             if ckpt_path.is_file():
                 emit_model_loading(spec.id, spec.name, stage="pitch")
-                return _run_rmvpe_torch(audio, ckpt_path, device)
+                return _run_rmvpe_torch(audio, ckpt_path, device, use_session_cache=use_session_cache)
     except ModelDownloadCancelledError:
         raise
     except (ImportError, ModelUnavailableError, Exception):
@@ -580,6 +658,7 @@ def extract_pitch_reference(
     separator_used: str = "roformer_2stage",
     rmvpe_fn: Callable[..., Any] | None = None,
     model_manager: ModelManager | None = None,
+    audio_16k: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Extract the ``nightingale.pitch.reference`` v1 JSON payload from a lead stem."""
     emit_stage_progress(
@@ -591,7 +670,7 @@ def extract_pitch_reference(
         items_total=5,
         substage="processing",
     )
-    audio_16k = _load_audio_16k_mono(lead_audio_path)
+    audio_16k = np.asarray(audio_16k, dtype=np.float32).reshape(-1) if audio_16k is not None else _load_audio_16k_mono(lead_audio_path)
     duration_s = round(len(audio_16k) / float(SAMPLE_RATE), 3)
     mgr = model_manager if model_manager is not None else (ModelManager(models_dir) if models_dir is not None else None)
 
@@ -731,16 +810,27 @@ def score_voice_chunk(
     pcm_f32_16k: np.ndarray,
     start_time_s: float = 0.0,
     *,
+    sample_rate: int = SAMPLE_RATE,
     device: str = "cpu",
     models_dir: str | None = None,
     rmvpe_fn: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Extract 50 Hz MIDI frames from a realtime 16 kHz PCM chunk anchored at ``start_time_s``."""
+    """Extract 50 Hz MIDI frames from a realtime PCM chunk anchored at ``start_time_s``."""
     audio_16k = np.asarray(pcm_f32_16k, dtype=np.float32).reshape(-1)
+    sr_in = int(sample_rate) if sample_rate and int(sample_rate) > 0 else SAMPLE_RATE
+    if sr_in != SAMPLE_RATE and audio_16k.size > 0:
+        gcd = math.gcd(SAMPLE_RATE, sr_in)
+        audio_16k = resample_poly(
+            audio_16k.astype(np.float64), SAMPLE_RATE // gcd, sr_in // gcd
+        ).astype(np.float32)
     mgr = ModelManager(models_dir) if models_dir is not None else None
 
     f0_raw, conf_raw, backend = extract_f0_100hz(
-        audio_16k, device=device, model_manager=mgr, rmvpe_fn=rmvpe_fn
+        audio_16k,
+        device=device,
+        model_manager=mgr,
+        rmvpe_fn=rmvpe_fn,
+        use_session_cache=True,
     )
     f0_gated, level_db, floor_db = gate_by_loudness(f0_raw, audio_16k)
     f0_clean = clean_f0(f0_gated)

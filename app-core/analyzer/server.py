@@ -101,7 +101,6 @@ def process_song(cmd, device, *, cancel_event=None):
             engine=engine,
             lyrics_path=lyrics_path,
             language_override=language_override,
-            whisper_model=None,
             pre_align_cleanup=end_of_song_cleanup,
             free_gpu_fn=hard_free_gpu,
             skip_transcription=skip_transcription,
@@ -159,6 +158,236 @@ def _exit_with_parent():
         os._exit(0)
 
 
+def serve_connection(rfile, wfile, device, *, send_fn=None):
+    """Process NDJSON commands from ``rfile`` and emit responses via ``send_fn`` / ``wfile``.
+
+    Long-running operations (``analyze``, ``download_model``) execute on background
+    worker threads so the reader loop is never blocked and ``cancel`` / ``quit`` are
+    always dispatched immediately.
+    """
+    emit = send_fn if send_fn is not None else (lambda payload: _send(wfile, payload))
+    set_progress_sink(lambda pct, msg: emit({"type": "progress", "pct": int(pct), "msg": str(msg)}))
+
+    active_lock = threading.Lock()
+    active_thread: threading.Thread | None = None
+    active_cancel: threading.Event | None = None
+    active_hash: str | None = None
+
+    def _wait_active():
+        with active_lock:
+            t = active_thread
+        if t is not None and t.is_alive():
+            t.join()
+
+    def _start_worker(job_hash: str, thread_name: str, target_fn):
+        nonlocal active_thread, active_cancel, active_hash
+        cancel_ev = threading.Event()
+        with active_lock:
+            prev_thread = active_thread
+            active_cancel = cancel_ev
+            active_hash = job_hash
+
+        def _wrapped():
+            nonlocal active_cancel, active_hash
+            if prev_thread is not None and prev_thread.is_alive():
+                prev_thread.join()
+            try:
+                target_fn(cancel_ev)
+            finally:
+                with active_lock:
+                    if active_cancel is cancel_ev:
+                        active_cancel = None
+                        active_hash = None
+
+        t = threading.Thread(target=_wrapped, name=thread_name, daemon=True)
+        with active_lock:
+            active_thread = t
+        t.start()
+
+    def _start_analyze_worker(cmd):
+        job_hash = str(cmd.get("hash", ""))
+
+        def _run(cancel_ev):
+            ctx = JobProgressContext(emit, heartbeat_interval_s=1.0)
+            set_active_progress_context(ctx)
+            ctx.start_heartbeat()
+            try:
+                process_song(cmd, device, cancel_event=cancel_ev)
+                if cancel_ev.is_set():
+                    ctx.emit(
+                        status="cancelled",
+                        msg="Analysis cancelled",
+                        stage=ctx.current_stage,
+                        indeterminate=False,
+                    )
+                    emit({"type": "cancelled", "hash": job_hash})
+                else:
+                    ctx.emit(
+                        status="completed",
+                        pct=100,
+                        msg="Analysis complete",
+                        stage="finalizing",
+                        stage_status="completed",
+                        stage_pct=100.0,
+                        indeterminate=False,
+                    )
+                    emit({"type": "done", "hash": job_hash})
+            except ModelDownloadCancelledError:
+                ctx.emit(
+                    status="cancelled",
+                    msg="Analysis cancelled",
+                    stage=ctx.current_stage,
+                    model_name=ctx.current_model,
+                    indeterminate=False,
+                )
+                emit({"type": "cancelled", "hash": job_hash})
+            except Exception as e:
+                traceback.print_exc(file=sys.stderr)
+                err_str = str(e)
+                if is_oom(err_str):
+                    snap = vram_snapshot()
+                    if snap:
+                        print(
+                            f"[nightingale:LOG] OOM in process_song; vram={snap}",
+                            file=sys.stderr, flush=True,
+                        )
+                    end_of_song_cleanup()
+                    kind = "oom"
+                else:
+                    kind = "generic"
+                msg = _clip_error(traceback.format_exc())
+                err_stage = ctx.current_stage
+                err_model = ctx.current_model
+                ctx.emit(
+                    status="failed",
+                    msg=err_str or "Analysis failed",
+                    stage=err_stage,
+                    model_name=err_model,
+                    indeterminate=False,
+                    error=err_str or msg,
+                    error_stage=err_stage,
+                    error_model=err_model,
+                )
+                emit(
+                    {
+                        "type": "error",
+                        "kind": kind,
+                        "msg": msg,
+                        "error_stage": err_stage,
+                        "error_model": err_model,
+                    }
+                )
+            finally:
+                ctx.stop_heartbeat()
+                set_active_progress_context(None)
+
+        _start_worker(job_hash, f"nightingale-analyze-{job_hash[:8]}", _run)
+
+    def _start_download_worker(cmd):
+        model_id = str(cmd.get("model_id", ""))
+
+        def _run(cancel_ev):
+            ctx = JobProgressContext(emit, heartbeat_interval_s=1.0)
+            set_active_progress_context(ctx)
+            ctx.start_heartbeat()
+            try:
+                mgr = ModelManager(cmd.get("models_dir") or _models_dir(), cancel_event=cancel_ev)
+                path = mgr.ensure_model(model_id, cancel_event=cancel_ev, stage="model")
+                emit({"type": "model_downloaded", "model_id": model_id, "ok": True, "path": str(path)})
+            except ModelDownloadCancelledError:
+                emit({"type": "cancelled", "hash": model_id})
+            except Exception as e:
+                emit(
+                    {
+                        "type": "error",
+                        "kind": "generic",
+                        "msg": str(e),
+                        "error_stage": ctx.current_stage or "model",
+                        "error_model": ctx.current_model or model_id,
+                    }
+                )
+            finally:
+                ctx.stop_heartbeat()
+                set_active_progress_context(None)
+
+        _start_worker(model_id, f"nightingale-dl-{model_id[:12]}", _run)
+
+    try:
+        for line in rfile:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                cmd = json.loads(line)
+            except json.JSONDecodeError as e:
+                emit({"type": "error", "kind": "generic", "msg": f"Invalid JSON: {e}"})
+                continue
+
+            ctype = cmd.get("type")
+            if ctype == "quit":
+                with active_lock:
+                    if active_cancel is not None:
+                        active_cancel.set()
+                _wait_active()
+                break
+            if ctype == "cancel":
+                req_hash = cmd.get("hash")
+                with active_lock:
+                    if active_cancel is not None and (not req_hash or req_hash == active_hash):
+                        active_cancel.set()
+                continue
+            if ctype == "analyze":
+                _start_analyze_worker(cmd)
+            elif ctype == "score_voice":
+                try:
+                    audio_path = os.path.abspath(cmd.get("audio_path") or cmd.get("voice_path", ""))
+                    result = rmvpe_pitch.score_voice_recording(
+                        audio_path,
+                        device=device,
+                        models_dir=_models_dir(),
+                    )
+                    emit({"type": "voice_score", **result})
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    emit({"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
+            elif ctype == "score_voice_chunk":
+                try:
+                    if "pcm_b64" in cmd:
+                        raw = base64.b64decode(cmd.get("pcm_b64", ""))
+                        pcm = np.frombuffer(raw, dtype=np.float32)
+                    else:
+                        pcm = np.asarray(cmd.get("pcm_f32", []), dtype=np.float32)
+                    start_time_s = float(cmd.get("start_time_s", cmd.get("start_sec", 0.0)))
+                    sample_rate = int(cmd.get("sample_rate", rmvpe_pitch.SAMPLE_RATE))
+                    result = rmvpe_pitch.score_voice_chunk(
+                        pcm,
+                        start_time_s=start_time_s,
+                        sample_rate=sample_rate,
+                        device=device,
+                        models_dir=_models_dir(),
+                    )
+                    emit({"type": "voice_chunk_score", **result})
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    emit({"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
+            elif ctype == "model_status":
+                try:
+                    mgr = ModelManager(cmd.get("models_dir") or _models_dir())
+                    emit({"type": "model_status", "models": mgr.list_statuses()})
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    emit({"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
+            elif ctype == "download_model":
+                _start_download_worker(cmd)
+            else:
+                emit({"type": "error", "kind": "generic", "msg": f"Unknown command: {ctype!r}"})
+    finally:
+        with active_lock:
+            if active_cancel is not None:
+                active_cancel.set()
+        _wait_active()
+
+
 def main():
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     device = detect_device()
@@ -200,219 +429,9 @@ def main():
         return
     _send(wfile, {"type": "hello_ack"})
 
-    set_progress_sink(lambda pct, msg: _send(wfile, {"type": "progress", "pct": int(pct), "msg": str(msg)}))
-
-    active_lock = threading.Lock()
-    active_thread: threading.Thread | None = None
-    active_cancel: threading.Event | None = None
-    active_hash: str | None = None
-
-    def _wait_active():
-        nonlocal active_thread
-        t = active_thread
-        if t is not None and t.is_alive():
-            t.join()
-
-    def _start_analyze_worker(cmd):
-        nonlocal active_thread, active_cancel, active_hash
-        _wait_active()
-        cancel_ev = threading.Event()
-        job_hash = str(cmd.get("hash", ""))
-        with active_lock:
-            active_cancel = cancel_ev
-            active_hash = job_hash
-
-        def _run():
-            nonlocal active_cancel, active_hash
-            ctx = JobProgressContext(lambda payload: _send(wfile, payload), heartbeat_interval_s=1.0)
-            set_active_progress_context(ctx)
-            ctx.start_heartbeat()
-            try:
-                process_song(cmd, device, cancel_event=cancel_ev)
-                if cancel_ev.is_set():
-                    ctx.emit(
-                        status="cancelled",
-                        msg="Analysis cancelled",
-                        stage=ctx.current_stage,
-                        indeterminate=False,
-                    )
-                    _send(wfile, {"type": "cancelled", "hash": job_hash})
-                else:
-                    ctx.emit(
-                        status="completed",
-                        pct=100,
-                        msg="Analysis complete",
-                        stage="finalizing",
-                        stage_status="completed",
-                        stage_pct=100.0,
-                        indeterminate=False,
-                    )
-                    _send(wfile, {"type": "done", "hash": job_hash})
-            except ModelDownloadCancelledError:
-                ctx.emit(
-                    status="cancelled",
-                    msg="Analysis cancelled",
-                    stage=ctx.current_stage,
-                    model_name=ctx.current_model,
-                    indeterminate=False,
-                )
-                _send(wfile, {"type": "cancelled", "hash": job_hash})
-            except Exception as e:
-                traceback.print_exc(file=sys.stderr)
-                err_str = str(e)
-                if is_oom(err_str):
-                    snap = vram_snapshot()
-                    if snap:
-                        print(
-                            f"[nightingale:LOG] OOM in process_song; vram={snap}",
-                            file=sys.stderr, flush=True,
-                        )
-                    end_of_song_cleanup()
-                    kind = "oom"
-                else:
-                    kind = "generic"
-                msg = _clip_error(traceback.format_exc())
-                err_stage = ctx.current_stage
-                err_model = ctx.current_model
-                ctx.emit(
-                    status="failed",
-                    msg=err_str or "Analysis failed",
-                    stage=err_stage,
-                    model_name=err_model,
-                    indeterminate=False,
-                    error=err_str or msg,
-                    error_stage=err_stage,
-                    error_model=err_model,
-                )
-                _send(
-                    wfile,
-                    {
-                        "type": "error",
-                        "kind": kind,
-                        "msg": msg,
-                        "error_stage": err_stage,
-                        "error_model": err_model,
-                    },
-                )
-            finally:
-                ctx.stop_heartbeat()
-                set_active_progress_context(None)
-                with active_lock:
-                    if active_cancel is cancel_ev:
-                        active_cancel = None
-                        active_hash = None
-
-        t = threading.Thread(target=_run, name=f"nightingale-analyze-{job_hash[:8]}", daemon=True)
-        active_thread = t
-        t.start()
-
     try:
-        for line in rfile:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                cmd = json.loads(line)
-            except json.JSONDecodeError as e:
-                _send(wfile, {"type": "error", "kind": "generic", "msg": f"Invalid JSON: {e}"})
-                continue
-
-            ctype = cmd.get("type")
-            if ctype == "quit":
-                with active_lock:
-                    if active_cancel is not None:
-                        active_cancel.set()
-                _wait_active()
-                break
-            if ctype == "cancel":
-                req_hash = cmd.get("hash")
-                with active_lock:
-                    if active_cancel is not None and (not req_hash or req_hash == active_hash):
-                        active_cancel.set()
-                continue
-            if ctype == "analyze":
-                _start_analyze_worker(cmd)
-            elif ctype == "score_voice":
-                _wait_active()
-                try:
-                    audio_path = os.path.abspath(cmd.get("audio_path") or cmd.get("voice_path", ""))
-                    result = rmvpe_pitch.score_voice_recording(
-                        audio_path,
-                        device=device,
-                        models_dir=_models_dir(),
-                    )
-                    _send(wfile, {"type": "voice_score", **result})
-                except Exception:
-                    traceback.print_exc(file=sys.stderr)
-                    _send(wfile, {"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
-            elif ctype == "score_voice_chunk":
-                _wait_active()
-                try:
-                    if "pcm_b64" in cmd:
-                        raw = base64.b64decode(cmd.get("pcm_b64", ""))
-                        pcm = np.frombuffer(raw, dtype=np.float32)
-                    else:
-                        pcm = np.asarray(cmd.get("pcm_f32", []), dtype=np.float32)
-                    start_time_s = float(cmd.get("start_time_s", cmd.get("start_sec", 0.0)))
-                    result = rmvpe_pitch.score_voice_chunk(
-                        pcm,
-                        start_time_s=start_time_s,
-                        device=device,
-                        models_dir=_models_dir(),
-                    )
-                    _send(wfile, {"type": "voice_chunk_score", **result})
-                except Exception:
-                    traceback.print_exc(file=sys.stderr)
-                    _send(wfile, {"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
-            elif ctype == "model_status":
-                _wait_active()
-                try:
-                    mgr = ModelManager(cmd.get("models_dir") or _models_dir())
-                    _send(wfile, {"type": "model_status", "models": mgr.list_statuses()})
-                except Exception:
-                    traceback.print_exc(file=sys.stderr)
-                    _send(wfile, {"type": "error", "kind": "generic", "msg": _clip_error(traceback.format_exc())})
-            elif ctype == "download_model":
-                _wait_active()
-                ctx = JobProgressContext(lambda payload: _send(wfile, payload), heartbeat_interval_s=1.0)
-                set_active_progress_context(ctx)
-                ctx.start_heartbeat()
-                cancel_ev = threading.Event()
-                with active_lock:
-                    active_cancel = cancel_ev
-                    active_hash = str(cmd.get("model_id", ""))
-                try:
-                    model_id = str(cmd.get("model_id", ""))
-                    mgr = ModelManager(cmd.get("models_dir") or _models_dir(), cancel_event=cancel_ev)
-                    path = mgr.ensure_model(model_id, cancel_event=cancel_ev, stage="model")
-                    _send(wfile, {"type": "model_downloaded", "model_id": model_id, "ok": True, "path": str(path)})
-                except ModelDownloadCancelledError:
-                    _send(wfile, {"type": "cancelled", "hash": str(cmd.get("model_id", ""))})
-                except Exception as e:
-                    _send(
-                        wfile,
-                        {
-                            "type": "error",
-                            "kind": "generic",
-                            "msg": str(e),
-                            "error_stage": ctx.current_stage or "model",
-                            "error_model": ctx.current_model or str(cmd.get("model_id", "")),
-                        },
-                    )
-                finally:
-                    ctx.stop_heartbeat()
-                    set_active_progress_context(None)
-                    with active_lock:
-                        if active_cancel is cancel_ev:
-                            active_cancel = None
-                            active_hash = None
-            else:
-                _send(wfile, {"type": "error", "kind": "generic", "msg": f"Unknown command: {ctype!r}"})
+        serve_connection(rfile, wfile, device)
     finally:
-        with active_lock:
-            if active_cancel is not None:
-                active_cancel.set()
-        _wait_active()
         for handle in (wfile, rfile, conn):
             try:
                 handle.close()

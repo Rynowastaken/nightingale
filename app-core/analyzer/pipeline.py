@@ -1,10 +1,13 @@
 """Shared analysis pipeline used by both server.py and analyze.py."""
 
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
-import sys
 import shutil
+import sys
 import tempfile
+import threading
 
 from audio import run_ffmpeg
 from gpu import hard_free_gpu, log_vram
@@ -20,16 +23,150 @@ import qwen_asr
 import rmvpe_pitch
 import roformer_split
 
+CACHE_MANIFEST_VERSION = 1
+
 
 def _models_base_dir(output_dir):
     torch_home = os.environ.get("TORCH_HOME", "")
     return os.path.dirname(torch_home) if torch_home else output_dir
 
 
+def _atomic_write_json(path, data, *, indent=None):
+    """Write JSON atomically via a sibling ``.tmp`` file and ``os.replace``."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _atomic_copy_file(src, dest):
+    """Copy a file atomically via a sibling ``.tmp`` file and ``os.replace``."""
+    parent = os.path.dirname(os.path.abspath(dest))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{dest}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        shutil.copy2(src, tmp_path)
+        os.replace(tmp_path, dest)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _file_sha256(path):
+    if not path or not os.path.isfile(path):
+        return None
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _manifest_path(output_dir, file_hash):
+    return os.path.join(output_dir, f"{file_hash}_cache_manifest.json")
+
+
+def _load_cache_manifest(output_dir, file_hash):
+    path = _manifest_path(output_dir, file_hash)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("version") == CACHE_MANIFEST_VERSION:
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _build_cache_manifest(
+    *,
+    separator,
+    backing_vocals_in_karaoke,
+    align_backend,
+    lyrics_sha256,
+    rmvpe_pitch_enabled,
+    detected_key=None,
+):
+    return {
+        "version": CACHE_MANIFEST_VERSION,
+        "separator": str(separator),
+        "backing_vocals_in_karaoke": bool(backing_vocals_in_karaoke),
+        "align_backend": str(align_backend),
+        "lyrics_sha256": lyrics_sha256,
+        "rmvpe_pitch_enabled": bool(rmvpe_pitch_enabled),
+        "key": detected_key,
+    }
+
+
+def _manifest_matches_full(existing, expected):
+    if not isinstance(existing, dict):
+        return False
+    for k in (
+        "version",
+        "separator",
+        "backing_vocals_in_karaoke",
+        "align_backend",
+        "lyrics_sha256",
+        "rmvpe_pitch_enabled",
+    ):
+        if existing.get(k) != expected.get(k):
+            return False
+    return True
+
+
+def _manifest_matches_stems(existing, separator, backing_vocals_in_karaoke):
+    if not isinstance(existing, dict):
+        return True  # No manifest yet (e.g., pre-existing legacy cache)
+    return (
+        existing.get("version") == CACHE_MANIFEST_VERSION
+        and existing.get("separator") == str(separator)
+        and bool(existing.get("backing_vocals_in_karaoke")) == bool(backing_vocals_in_karaoke)
+    )
+
+
 def convert_to_mp3(src, dest_mp3):
-    run_ffmpeg(["-y", "-i", src, "-c:a", "libmp3lame", "-q:a", "2", dest_mp3], "MP3 conversion")
+    parent = os.path.dirname(os.path.abspath(dest_mp3))
+    os.makedirs(parent, exist_ok=True)
+    tmp_mp3 = f"{dest_mp3}.{os.getpid()}.{threading.get_ident()}.tmp.mp3"
+    try:
+        run_ffmpeg(["-y", "-i", src, "-c:a", "libmp3lame", "-q:a", "2", tmp_mp3], "MP3 conversion")
+        os.replace(tmp_mp3, dest_mp3)
+    except BaseException:
+        if os.path.exists(tmp_mp3):
+            try:
+                os.unlink(tmp_mp3)
+            except OSError:
+                pass
+        raise
     if os.path.isfile(dest_mp3) and os.path.abspath(src) != os.path.abspath(dest_mp3):
-        os.remove(src)
+        try:
+            os.remove(src)
+        except OSError:
+            pass
 
 
 def normalize_tempo(tempo):
@@ -61,12 +198,47 @@ def sanitize_key(key):
 
 
 def copy_stem(src, dest):
-    run_ffmpeg(["-y", "-i", src, "-c:a", "copy", dest], "Stem copy")
+    parent = os.path.dirname(os.path.abspath(dest))
+    os.makedirs(parent, exist_ok=True)
+    _, ext = os.path.splitext(dest)
+    tmp_dest = f"{dest}.{os.getpid()}.{threading.get_ident()}.tmp{ext}"
+    try:
+        run_ffmpeg(["-y", "-i", src, "-c:a", "copy", tmp_dest], "Stem copy")
+        os.replace(tmp_dest, dest)
+    except BaseException:
+        if os.path.exists(tmp_dest):
+            try:
+                os.unlink(tmp_dest)
+            except OSError:
+                pass
+        raise
 
 
 def _check_cancelled(cancel_event, context="pipeline"):
     if cancel_event is not None and cancel_event.is_set():
         raise ModelDownloadCancelledError(context)
+
+
+class AudioContext:
+    """Per-job lazy cache for the 16 kHz mono vocal waveform."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._vocals_path = None
+        self._vocals_16k = None
+
+    def get_vocals_16k(self, vocals_path):
+        if not vocals_path:
+            return None
+        abs_path = os.path.abspath(vocals_path)
+        with self._lock:
+            if self._vocals_path == abs_path and self._vocals_16k is not None:
+                return self._vocals_16k
+        decoded = _load_mono_16k(abs_path)
+        with self._lock:
+            self._vocals_path = abs_path
+            self._vocals_16k = decoded
+        return decoded
 
 
 def separate_and_cache(
@@ -80,53 +252,68 @@ def separate_and_cache(
     free_gpu_fn=None,
     backing_vocals_in_karaoke=True,
     cancel_event=None,
+    allow_stem_cache=True,
+    gpu_semaphore=None,
+    key_resolver=None,
 ):
     """Run stem separation or reuse cached stems.
 
+    ``key_resolver`` (optional callable returning the detected key string) allows
+    key detection to run concurrently on CPU while GPU stem separation executes,
+    resolving the final key right before stems are atomically saved to cache.
+
     Returns ``(vocals_path, sep_meta)`` where ``sep_meta`` records which
-    separator ran and whether lead/backing separation succeeded.
+    separator ran, whether lead/backing separation succeeded, and the resolved key.
     """
-    key_safe = sanitize_key(key)
     tempo_safe = format_tempo(tempo)
-    final_vocals = os.path.join(output_dir, f"{file_hash}_vocals_{key_safe}_{tempo_safe}.mp3")
-    final_instrumental = os.path.join(output_dir, f"{file_hash}_instrumental_{key_safe}_{tempo_safe}.mp3")
-    final_karaoke_m4a = os.path.join(output_dir, f"{file_hash}_karaoke_{key_safe}_{tempo_safe}.m4a")
 
-    if os.path.isfile(final_vocals) and os.path.isfile(final_instrumental):
-        emit_stage_progress(
-            "separation",
-            "Stems already cached, skipping separation",
-            stage_status="completed",
-            stage_pct=100.0,
-            pct=50,
-            indeterminate=False,
-        )
-        return final_vocals, {
-            "separator_used": separator,
-            "lead_split_used": os.path.isfile(final_karaoke_m4a),
-        }
+    if allow_stem_cache and key is not None:
+        key_safe = sanitize_key(key)
+        final_vocals = os.path.join(output_dir, f"{file_hash}_vocals_{key_safe}_{tempo_safe}.mp3")
+        final_instrumental = os.path.join(output_dir, f"{file_hash}_instrumental_{key_safe}_{tempo_safe}.mp3")
+        final_karaoke_m4a = os.path.join(output_dir, f"{file_hash}_karaoke_{key_safe}_{tempo_safe}.m4a")
 
-    legacy_mp3_v = os.path.join(output_dir, f"{file_hash}_vocals.mp3")
-    legacy_mp3_i = os.path.join(output_dir, f"{file_hash}_instrumental.mp3")
-    if os.path.isfile(legacy_mp3_v) and os.path.isfile(legacy_mp3_i):
-        progress(50, "Copying legacy mp3 stems to key/tempo variant...")
-        copy_stem(legacy_mp3_v, final_vocals)
-        copy_stem(legacy_mp3_i, final_instrumental)
-        return final_vocals, {"separator_used": "legacy_mp3", "lead_split_used": False}
+        if os.path.isfile(final_vocals) and os.path.isfile(final_instrumental):
+            emit_stage_progress(
+                "separation",
+                "Stems already cached, skipping separation",
+                stage_status="completed",
+                stage_pct=100.0,
+                pct=50,
+                indeterminate=False,
+            )
+            return final_vocals, {
+                "separator_used": separator,
+                "lead_split_used": os.path.isfile(final_karaoke_m4a),
+                "key": key,
+            }
 
-    for ext in (".ogg", ".wav"):
-        legacy_v = os.path.join(output_dir, f"{file_hash}_vocals{ext}")
-        legacy_i = os.path.join(output_dir, f"{file_hash}_instrumental{ext}")
-        if os.path.isfile(legacy_v) and os.path.isfile(legacy_i):
-            progress(50, f"Converting legacy {ext} stems to MP3...")
-            convert_to_mp3(legacy_v, final_vocals)
-            convert_to_mp3(legacy_i, final_instrumental)
-            return final_vocals, {"separator_used": f"legacy_{ext.lstrip('.')}", "lead_split_used": False}
+        legacy_mp3_v = os.path.join(output_dir, f"{file_hash}_vocals.mp3")
+        legacy_mp3_i = os.path.join(output_dir, f"{file_hash}_instrumental.mp3")
+        if os.path.isfile(legacy_mp3_v) and os.path.isfile(legacy_mp3_i):
+            progress(50, "Copying legacy mp3 stems to key/tempo variant...")
+            copy_stem(legacy_mp3_v, final_vocals)
+            copy_stem(legacy_mp3_i, final_instrumental)
+            return final_vocals, {"separator_used": "legacy_mp3", "lead_split_used": False, "key": key}
+
+        for ext in (".ogg", ".wav"):
+            legacy_v = os.path.join(output_dir, f"{file_hash}_vocals{ext}")
+            legacy_i = os.path.join(output_dir, f"{file_hash}_instrumental{ext}")
+            if os.path.isfile(legacy_v) and os.path.isfile(legacy_i):
+                progress(50, f"Converting legacy {ext} stems to MP3...")
+                convert_to_mp3(legacy_v, final_vocals)
+                convert_to_mp3(legacy_i, final_instrumental)
+                return final_vocals, {
+                    "separator_used": f"legacy_{ext.lstrip('.')}",
+                    "lead_split_used": False,
+                    "key": key,
+                }
 
     models_base = _models_base_dir(output_dir)
     sep_meta = {"separator_used": separator, "lead_split_used": False}
 
-    with tempfile.TemporaryDirectory(prefix="nightingale_") as work_dir:
+    def _run_gpu_sep(work_dir):
+        _check_cancelled(cancel_event, "separation")
         if separator == "roformer_2stage":
             emit_stage_progress(
                 "separation",
@@ -142,31 +329,50 @@ def separate_and_cache(
                 enable_lead_split=backing_vocals_in_karaoke,
                 model_manager=ModelManager(models_base, cancel_event=cancel_event),
             )
-            vp = result.vocals_path
-            ip = result.instrumental_path
-            sep_meta = {
+            vp_local = result.vocals_path
+            ip_local = result.instrumental_path
+            meta_local = {
                 "separator_used": result.separator_used,
                 "lead_split_used": result.lead_split_used,
                 "warnings": list(result.warnings),
             }
-            if result.karaoke_m4a_path and os.path.isfile(result.karaoke_m4a_path):
-                shutil.copy2(result.karaoke_m4a_path, final_karaoke_m4a)
-                # Use the backing-retained karaoke mix as Nightingale's instrumental track
-                # when lead/backing split succeeded so playback preserves harmonies.
-                if result.lead_split_used:
-                    ip = result.karaoke_m4a_path
-        elif separator == "karaoke":
+            karaoke_src_local = (
+                result.karaoke_m4a_path
+                if (result.karaoke_m4a_path and os.path.isfile(result.karaoke_m4a_path))
+                else None
+            )
+            if karaoke_src_local and result.lead_split_used:
+                ip_local = karaoke_src_local
+            return vp_local, ip_local, karaoke_src_local, meta_local
+        if separator == "karaoke":
             uvr_models_dir = os.path.join(models_base, "audio_separator")
             os.makedirs(uvr_models_dir, exist_ok=True)
-            vp, ip = separate_stems_uvr(audio_path, work_dir, uvr_models_dir)
-            sep_meta = {"separator_used": "uvr_karaoke", "lead_split_used": False}
+            vp_local, ip_local = separate_stems_uvr(audio_path, work_dir, uvr_models_dir)
+            return vp_local, ip_local, None, {"separator_used": "uvr_karaoke", "lead_split_used": False}
+        vp_local, ip_local = separate_stems(audio_path, work_dir, device)
+        return vp_local, ip_local, None, {"separator_used": "htdemucs", "lead_split_used": False}
+
+    with tempfile.TemporaryDirectory(prefix="nightingale_") as work_dir:
+        if gpu_semaphore is not None:
+            with gpu_semaphore:
+                vp, ip, karaoke_src, sep_meta = _run_gpu_sep(work_dir)
         else:
-            vp, ip = separate_stems(audio_path, work_dir, device)
-            sep_meta = {"separator_used": "htdemucs", "lead_split_used": False}
+            vp, ip, karaoke_src, sep_meta = _run_gpu_sep(work_dir)
+
+        _check_cancelled(cancel_event, "separation")
+        resolved_key = key_resolver() if key_resolver is not None else key
+        key_safe = sanitize_key(resolved_key)
+        final_vocals = os.path.join(output_dir, f"{file_hash}_vocals_{key_safe}_{tempo_safe}.mp3")
+        final_instrumental = os.path.join(output_dir, f"{file_hash}_instrumental_{key_safe}_{tempo_safe}.mp3")
+        final_karaoke_m4a = os.path.join(output_dir, f"{file_hash}_karaoke_{key_safe}_{tempo_safe}.m4a")
+
+        if karaoke_src:
+            _atomic_copy_file(karaoke_src, final_karaoke_m4a)
 
         progress(51, "Saving stems to cache...")
         convert_to_mp3(vp, final_vocals)
         convert_to_mp3(ip, final_instrumental)
+        sep_meta["key"] = resolved_key
 
     if free_gpu_fn:
         free_gpu_fn()
@@ -203,15 +409,20 @@ def transcribe_or_align(
     engine="whisper",
     lyrics_path=None,
     language_override=None,
-    whisper_model=None,
     pre_align_cleanup=None,
     pitch_ref=None,
     models_base=None,
     cancel_event=None,
+    audio_ctx=None,
+    gpu_semaphore=None,
 ):
     """Align provider lyrics directly when present, or fall back to ASR transcription."""
     model_mgr = ModelManager(models_base, cancel_event=cancel_event) if models_base else None
-    audio_16k = None
+
+    def _get_vocals_16k():
+        if audio_ctx is not None:
+            return audio_ctx.get_vocals_16k(vocals_path)
+        return _load_mono_16k(vocals_path)
 
     if lyrics_path and os.path.isfile(lyrics_path):
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
@@ -233,20 +444,33 @@ def transcribe_or_align(
                     stage_pct=None,
                     indeterminate=True,
                 )
-                audio_16k = _load_mono_16k(vocals_path)
+                audio_16k = _get_vocals_16k()
                 pitch_midi = None
                 if isinstance(pitch_ref, dict):
                     pitch_midi = (pitch_ref.get("pitch") or {}).get("midi")
-                aligned = mms_align.align_lines_with_fallback(
-                    lines,
-                    audio_16k,
-                    language=language_override or "en",
-                    preferred_backend=align_backend,
-                    line_windows=windows,
-                    pitch_midi_50hz=pitch_midi,
-                    device=device,
-                    model_manager=model_mgr,
-                )
+                if gpu_semaphore is not None:
+                    with gpu_semaphore:
+                        aligned = mms_align.align_lines_with_fallback(
+                            lines,
+                            audio_16k,
+                            language=language_override or "en",
+                            preferred_backend=align_backend,
+                            line_windows=windows,
+                            pitch_midi_50hz=pitch_midi,
+                            device=device,
+                            model_manager=model_mgr,
+                        )
+                else:
+                    aligned = mms_align.align_lines_with_fallback(
+                        lines,
+                        audio_16k,
+                        language=language_override or "en",
+                        preferred_backend=align_backend,
+                        line_windows=windows,
+                        pitch_midi_50hz=pitch_midi,
+                        device=device,
+                        model_manager=model_mgr,
+                    )
                 emit_stage_progress(
                     "alignment",
                     f"Lyrics alignment complete ({aligned['backend_used']})",
@@ -287,20 +511,28 @@ def transcribe_or_align(
             device,
             model_name=model_name,
             language_override=language_override,
-            whisper_model=whisper_model,
             pre_align_cleanup=pre_align_cleanup,
         )
 
     # No provider lyrics: try Qwen3-ASR fallback first, then fall back to Whisper / Parakeet.
     if vocals_path and os.path.isfile(vocals_path):
         try:
-            audio_16k = _load_mono_16k(vocals_path)
-            qwen_tx = qwen_asr.transcribe_quiet_chunks(
-                audio_16k,
-                language=language_override,
-                device=device,
-                model_manager=model_mgr,
-            )
+            audio_16k = _get_vocals_16k()
+            if gpu_semaphore is not None:
+                with gpu_semaphore:
+                    qwen_tx = qwen_asr.transcribe_quiet_chunks(
+                        audio_16k,
+                        language=language_override,
+                        device=device,
+                        model_manager=model_mgr,
+                    )
+            else:
+                qwen_tx = qwen_asr.transcribe_quiet_chunks(
+                    audio_16k,
+                    language=language_override,
+                    device=device,
+                    model_manager=model_mgr,
+                )
             if qwen_tx is not None:
                 return qwen_tx
         except ModelDownloadCancelledError:
@@ -323,9 +555,9 @@ def transcribe_or_align(
         batch_size=batch_size,
         engine=engine,
         language_override=language_override,
-        whisper_model=whisper_model,
         pre_align_cleanup=pre_align_cleanup,
     )
+
 
 def run_pipeline(
     audio_path,
@@ -340,7 +572,6 @@ def run_pipeline(
     engine="whisper",
     lyrics_path=None,
     language_override=None,
-    whisper_model=None,
     pre_align_cleanup=None,
     free_gpu_fn=None,
     skip_transcription=False,
@@ -349,15 +580,30 @@ def run_pipeline(
     rmvpe_pitch_enabled=True,
     cancel_event=None,
 ):
-    """Full analysis pipeline: stem separation -> RMVPE pitch -> align/fallback ASR -> save."""
+    """Full analysis pipeline: parallel key+separation -> RMVPE pitch -> align/fallback ASR -> atomic save."""
     os.makedirs(output_dir, exist_ok=True)
 
     transcript_path = os.path.join(output_dir, f"{file_hash}_transcript.json")
     pitch_ref_path = os.path.join(output_dir, f"{file_hash}_pitch_ref.json")
     transcript_exists = os.path.isfile(transcript_path)
+
+    align_backend = get_align_backend()
+    lyrics_sha256 = _file_sha256(lyrics_path)
+    existing_manifest = _load_cache_manifest(output_dir, file_hash)
+    expected_manifest = _build_cache_manifest(
+        separator=separator,
+        backing_vocals_in_karaoke=backing_vocals_in_karaoke,
+        align_backend=align_backend,
+        lyrics_sha256=lyrics_sha256,
+        rmvpe_pitch_enabled=rmvpe_pitch_enabled,
+    )
+
     if transcript_exists and not skip_transcription:
-        progress(100, "Already analyzed, skipping")
-        return
+        manifest_ok = _manifest_matches_full(existing_manifest, expected_manifest)
+        pitch_ok = (not rmvpe_pitch_enabled) or os.path.isfile(pitch_ref_path)
+        if manifest_ok and pitch_ok:
+            progress(100, "Already analyzed, skipping")
+            return
 
     _check_cancelled(cancel_event, "initializing")
     emit_stage_progress(
@@ -368,45 +614,91 @@ def run_pipeline(
         indeterminate=False,
     )
     models_base = _models_base_dir(output_dir)
+    gpu_semaphore = threading.Semaphore(1)
+    audio_ctx = AudioContext()
+    stems_cache_valid = _manifest_matches_stems(
+        existing_manifest, separator, backing_vocals_in_karaoke
+    )
 
     try:
         log_vram("phase:start")
         _check_cancelled(cancel_event, "initializing")
-        detected_key = detect_key(audio_path)
         tempo = 1.0
-
         vocals_path = None
         sep_meta = {"separator_used": separator, "lead_split_used": False}
-        if not skip_separation:
-            _check_cancelled(cancel_event, "separation")
-            vocals_path, sep_meta = separate_and_cache(
-                audio_path,
-                output_dir,
-                file_hash,
-                separator,
-                device,
-                key=detected_key,
-                tempo=tempo,
-                free_gpu_fn=free_gpu_fn,
-                backing_vocals_in_karaoke=backing_vocals_in_karaoke,
-                cancel_event=cancel_event,
-            )
+
+        if skip_separation:
+            detected_key = detect_key(audio_path)
+        else:
+            cached_key = existing_manifest.get("key") if (stems_cache_valid and existing_manifest) else None
+            # Check if we already have cached stems under the manifest's key before spawning workers.
+            cached_hit = False
+            if cached_key:
+                key_safe = sanitize_key(cached_key)
+                tempo_safe = format_tempo(tempo)
+                v_cand = os.path.join(output_dir, f"{file_hash}_vocals_{key_safe}_{tempo_safe}.mp3")
+                i_cand = os.path.join(output_dir, f"{file_hash}_instrumental_{key_safe}_{tempo_safe}.mp3")
+                if os.path.isfile(v_cand) and os.path.isfile(i_cand):
+                    detected_key = cached_key
+                    vocals_path, sep_meta = separate_and_cache(
+                        audio_path,
+                        output_dir,
+                        file_hash,
+                        separator,
+                        device,
+                        key=detected_key,
+                        tempo=tempo,
+                        free_gpu_fn=free_gpu_fn,
+                        backing_vocals_in_karaoke=backing_vocals_in_karaoke,
+                        cancel_event=cancel_event,
+                        allow_stem_cache=True,
+                        gpu_semaphore=gpu_semaphore,
+                    )
+                    cached_hit = True
+
+            if not cached_hit:
+                _check_cancelled(cancel_event, "separation")
+                # Overlap CPU key detection with GPU stem separation in a bounded 2-worker pool.
+                with ThreadPoolExecutor(max_workers=2, thread_name_prefix="nightingale-pipe") as pool:
+                    key_future = pool.submit(detect_key, audio_path)
+                    try:
+                        vocals_path, sep_meta = separate_and_cache(
+                            audio_path,
+                            output_dir,
+                            file_hash,
+                            separator,
+                            device,
+                            key=None,
+                            tempo=tempo,
+                            free_gpu_fn=free_gpu_fn,
+                            backing_vocals_in_karaoke=backing_vocals_in_karaoke,
+                            cancel_event=cancel_event,
+                            allow_stem_cache=stems_cache_valid,
+                            gpu_semaphore=gpu_semaphore,
+                            key_resolver=key_future.result,
+                        )
+                    except BaseException:
+                        key_future.cancel()
+                        raise
+                    detected_key = sep_meta.get("key") or key_future.result()
+
             log_vram("phase:after_separation")
 
         pitch_ref = None
         if rmvpe_pitch_enabled and vocals_path and os.path.isfile(vocals_path):
             _check_cancelled(cancel_event, "pitch")
             try:
-                pitch_ref = rmvpe_pitch.extract_pitch_reference(
-                    vocals_path,
-                    device=device,
-                    models_dir=models_base,
-                    lead_split=bool(sep_meta.get("lead_split_used", False)),
-                    separator_used=str(sep_meta.get("separator_used", separator)),
-                    model_manager=ModelManager(models_base, cancel_event=cancel_event),
-                )
-                with open(pitch_ref_path, "w", encoding="utf-8") as pf:
-                    json.dump(pitch_ref, pf, ensure_ascii=False)
+                vocals_16k = audio_ctx.get_vocals_16k(vocals_path)
+                with gpu_semaphore:
+                    pitch_ref = rmvpe_pitch.extract_pitch_reference(
+                        vocals_path,
+                        device=device,
+                        models_dir=models_base,
+                        lead_split=bool(sep_meta.get("lead_split_used", False)),
+                        separator_used=str(sep_meta.get("separator_used", separator)),
+                        model_manager=ModelManager(models_base, cancel_event=cancel_event),
+                        audio_16k=vocals_16k,
+                    )
                 if free_gpu_fn:
                     free_gpu_fn()
             except ModelDownloadCancelledError:
@@ -426,18 +718,18 @@ def run_pipeline(
             transcript["key"] = detected_key
             transcript["tempo"] = normalize_tempo(tempo)
             emit_stage_progress(
-            "finalizing",
-            "Writing transcript...",
-            stage_pct=50.0,
-            pct=98,
-            indeterminate=False,
-        )
-            with open(transcript_path, "w", encoding="utf-8") as f:
-                json.dump(transcript, f, ensure_ascii=False, indent=2)
+                "finalizing",
+                "Writing transcript...",
+                stage_pct=50.0,
+                pct=98,
+                indeterminate=False,
+            )
+            if pitch_ref is not None:
+                _atomic_write_json(pitch_ref_path, pitch_ref)
+            _atomic_write_json(transcript_path, transcript, indent=2)
+            expected_manifest["key"] = detected_key
+            _atomic_write_json(_manifest_path(output_dir, file_hash), expected_manifest)
             return
-
-        if callable(whisper_model):
-            whisper_model = whisper_model()
 
         _check_cancelled(cancel_event, "lyrics")
         transcript = transcribe_or_align(
@@ -450,26 +742,27 @@ def run_pipeline(
             engine=engine,
             lyrics_path=lyrics_path,
             language_override=language_override,
-            whisper_model=whisper_model,
             pre_align_cleanup=pre_align_cleanup,
             pitch_ref=pitch_ref,
             models_base=models_base,
             cancel_event=cancel_event,
+            audio_ctx=audio_ctx,
+            gpu_semaphore=gpu_semaphore,
         )
         log_vram("phase:after_transcribe_or_align")
 
         if pitch_ref is not None:
             try:
-                with open(pitch_ref_path, "w", encoding="utf-8") as pf:
-                    json.dump(pitch_ref, pf, ensure_ascii=False)
+                _atomic_write_json(pitch_ref_path, pitch_ref)
             except OSError as e:
-                print(f"[nightingale:LOG] Failed to update pitch reference: {e}", flush=True)
+                print(f"[nightingale:LOG] Failed to write pitch reference: {e}", flush=True)
 
         transcript["key"] = detected_key
         transcript["tempo"] = normalize_tempo(tempo)
 
         progress(95, "Writing transcript...")
-        with open(transcript_path, "w", encoding="utf-8") as f:
-            json.dump(transcript, f, ensure_ascii=False, indent=2)
+        _atomic_write_json(transcript_path, transcript, indent=2)
+        expected_manifest["key"] = detected_key
+        _atomic_write_json(_manifest_path(output_dir, file_hash), expected_manifest)
     finally:
         hard_free_gpu("pipeline_end")

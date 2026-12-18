@@ -4,15 +4,23 @@ import torch
 
 from gpu import hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot, gpu_model
 
-_original_torch_load = torch.load
+from contextlib import contextmanager as _contextmanager
 
 
-def _patched_torch_load(*args, **kwargs):
-    kwargs["weights_only"] = False
-    return _original_torch_load(*args, **kwargs)
+@_contextmanager
+def _legacy_torch_load():
+    """Scoped weights_only=False for legacy WhisperX/PyAnnote checkpoints only."""
+    orig = torch.load
 
+    def _wrapped(*args, **kwargs):
+        kwargs.setdefault("weights_only", False)
+        return orig(*args, **kwargs)
 
-torch.load = _patched_torch_load
+    torch.load = _wrapped
+    try:
+        yield
+    finally:
+        torch.load = orig
 
 
 def _default_progress_sink(pct: int, msg: str):
@@ -103,7 +111,8 @@ def load_whisper_model(model_name, device, compute_type, **kwargs):
                 flush=True,
             )
             device, compute_type = "cpu", "int8"
-    return whisperx.load_model(model_name, device, compute_type=compute_type, **kwargs)
+    with _legacy_torch_load():
+        return whisperx.load_model(model_name, device, compute_type=compute_type, **kwargs)
 
 
 def is_oom(err):
@@ -131,9 +140,10 @@ def _run_align(raw_segments, audio, language, device, model_name=None):
                 f"[nightingale:LOG] Loading align model for language='{language}' on device='{device}'",
                 flush=True,
             )
-        align_model, metadata = whisperx.load_align_model(
-            language_code=language, device=device, model_name=model_name,
-        )
+        with _legacy_torch_load():
+            align_model, metadata = whisperx.load_align_model(
+                language_code=language, device=device, model_name=model_name,
+            )
         held.append(align_model)
 
         if get_align_backend() in ("ctc", "mms", "wav2vec2"):

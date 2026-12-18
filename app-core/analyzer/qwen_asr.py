@@ -214,9 +214,28 @@ def split_quiet_chunks(
     return chunks
 
 
+def _gpu_model_ctx(name: str):
+    try:
+        from gpu import gpu_model
+        return gpu_model(name)
+    except Exception:
+        from contextlib import nullcontext
+        return nullcontext([])
+
+
+def _hard_free_gpu(tag: str = "") -> None:
+    try:
+        from gpu import hard_free_gpu
+        hard_free_gpu(tag)
+    except Exception:
+        _hard_free_gpu("qwen3_asr_pkg_fallback")
+
+
 def _default_qwen_transcriber(
     device: str,
     model_manager: ModelManager | None,
+    *,
+    held: list[Any] | None = None,
 ) -> Callable[[np.ndarray, int, str | None], str] | None:
     """Load Qwen3-ASR-1.7B via ``qwen_asr`` or ``transformers`` with strict weight validation.
 
@@ -248,6 +267,8 @@ def _default_qwen_transcriber(
                 dtype=dtype,
                 device_map=device if device != "mps" else "cpu",
             )
+        if held is not None:
+            held.append(model)
 
         def _run_qwen_asr(chunk: np.ndarray, sr: int, language: str | None) -> str:
             res = model.transcribe(audio=(chunk, sr), language=language)
@@ -318,7 +339,17 @@ def _default_qwen_transcriber(
             context=f"Qwen3-ASR ({model_dir.name})",
         )
 
-    model = model.to(run_device)
+    try:
+        model = model.to(run_device)
+    except RuntimeError:
+        if run_device != "cpu":
+            _hard_free_gpu("qwen3_asr_oom_fallback")
+            run_device = "cpu"
+            model = model.to("cpu")
+        else:
+            raise
+    if held is not None:
+        held.append(model)
     model.eval()
 
     def _run_transformers(chunk: np.ndarray, sr: int, language: str | None) -> str:
@@ -347,9 +378,35 @@ def transcribe_quiet_chunks(
     Returns a Nightingale-compatible transcript dict or None if unavailable so
     the caller can fall back to Whisper / Parakeet.
     """
-    runner = transcribe_fn or _default_qwen_transcriber(device, model_manager)
-    if runner is None:
-        return None
+    if transcribe_fn is not None:
+        return _transcribe_quiet_chunks_with_runner(
+            audio_16k,
+            transcribe_fn,
+            sr=sr,
+            language=language,
+            model_manager=model_manager,
+        )
+    with _gpu_model_ctx("qwen3_asr") as held:
+        runner = _default_qwen_transcriber(device, model_manager, held=held)
+        if runner is None:
+            return None
+        return _transcribe_quiet_chunks_with_runner(
+            audio_16k,
+            runner,
+            sr=sr,
+            language=language,
+            model_manager=model_manager,
+        )
+
+
+def _transcribe_quiet_chunks_with_runner(
+    audio_16k: np.ndarray,
+    runner: Callable[[np.ndarray, int, str | None], str],
+    *,
+    sr: int = 16000,
+    language: str | None = None,
+    model_manager: ModelManager | None = None,
+) -> dict[str, Any] | None:
 
     samples = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
     chunks = split_quiet_chunks(samples, sr=sr)

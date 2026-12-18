@@ -42,12 +42,12 @@ def main():
     parser.add_argument("--model", default="large-v3", help="Whisper model name")
     parser.add_argument("--beam-size", type=int, default=5, help="Beam size for decoding")
     parser.add_argument("--batch-size", type=int, default=16, help="Batch size for transcription")
-    parser.add_argument("--separator", default="karaoke", choices=["karaoke", "demucs"],
+    parser.add_argument("--separator", default="roformer_2stage", choices=["roformer_2stage", "karaoke", "demucs"],
                         help="Stem separation method: karaoke (UVR, cleaner) or demucs (faster)")
     parser.add_argument("--engine", default="whisper", choices=["whisper", "parakeet"],
                         help="Transcription engine: whisper (default) or parakeet (NeMo on CUDA, ONNX elsewhere)")
-    parser.add_argument("--align-backend", dest="align_backend", default="whisperx",
-                        choices=["whisperx", "ctc", "qwen", "wav2vec2_bert_2pass"],
+    parser.add_argument("--align-backend", dest="align_backend", default="mms",
+                        choices=["mms", "wav2vec2", "whisperx", "ctc", "qwen", "wav2vec2_bert_2pass"],
                         help="Forced-alignment backend: whisperx (default, Python Viterbi), "
                              "ctc (torchaudio forced_align C++/CUDA kernel), qwen "
                              "(Qwen3-ForcedAligner), or wav2vec2_bert_2pass (English-only "

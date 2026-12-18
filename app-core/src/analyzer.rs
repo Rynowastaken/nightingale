@@ -1916,6 +1916,36 @@ pub fn load_pitch_reference(file_hash: &str) -> Result<Option<serde_json::Value>
     Ok(Some(val))
 }
 
+fn parse_sync_response(ev: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
+    match ev.get("type").and_then(|v| v.as_str()) {
+        Some("progress") => {
+            if let Some(msg) = ev.get("msg").and_then(|v| v.as_str())
+                && !msg.is_empty()
+            {
+                info!("[analyzer] {msg}");
+            }
+            None
+        }
+        Some("result") => Some(Ok(ev
+            .get("data")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null))),
+        Some(
+            "done" | "voice_score" | "voice_chunk_score" | "model_status" | "model_downloaded",
+        ) => Some(Ok(ev.clone())),
+        Some("cancelled") => Some(Err("Cancelled".to_string())),
+        Some("error") => {
+            let msg = ev
+                .get("msg")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Analyzer error")
+                .to_string();
+            Some(Err(msg))
+        }
+        _ => None,
+    }
+}
+
 fn send_sync_command(cmd_json: &serde_json::Value) -> Result<serde_json::Value, String> {
     let json_str = serde_json::to_string(cmd_json)
         .map_err(|e| format!("Failed to serialize analyzer command: {e}"))?;
@@ -1956,29 +1986,8 @@ fn send_sync_command(cmd_json: &serde_json::Value) -> Result<serde_json::Value, 
         let Ok(ev) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        match ev.get("type").and_then(|v| v.as_str()) {
-            Some("progress") => {
-                if let Some(msg) = ev.get("msg").and_then(|v| v.as_str())
-                    && !msg.is_empty()
-                {
-                    info!("[analyzer] {msg}");
-                }
-            }
-            Some("result") => {
-                return Ok(ev.get("data").cloned().unwrap_or(serde_json::Value::Null));
-            }
-            Some("done") => {
-                return Ok(ev);
-            }
-            Some("error") => {
-                let msg = ev
-                    .get("msg")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Analyzer error")
-                    .to_string();
-                return Err(msg);
-            }
-            _ => {}
+        if let Some(res) = parse_sync_response(&ev) {
+            return res;
         }
     }
 }
@@ -2217,5 +2226,37 @@ mod tests {
                 .iter()
                 .any(|s| s.file_hash == hash && s.status == AnalysisJobState::Completed)
         );
+    }
+
+    #[test]
+    fn sync_response_parser_handles_all_server_message_types() {
+        let progress = serde_json::json!({"type": "progress", "pct": 42, "msg": "working"});
+        assert!(parse_sync_response(&progress).is_none());
+
+        for kind in [
+            "done",
+            "voice_score",
+            "voice_chunk_score",
+            "model_status",
+            "model_downloaded",
+        ] {
+            let payload = serde_json::json!({"type": kind, "ok": true});
+            let parsed = parse_sync_response(&payload)
+                .expect("terminal response should resolve")
+                .expect("non-error response should be Ok");
+            assert_eq!(parsed.get("type").and_then(|v| v.as_str()), Some(kind));
+        }
+
+        let result_ev = serde_json::json!({"type": "result", "data": {"score": 99}});
+        let data = parse_sync_response(&result_ev)
+            .expect("result should resolve")
+            .expect("result should be Ok");
+        assert_eq!(data.get("score").and_then(|v| v.as_i64()), Some(99));
+
+        let cancelled = serde_json::json!({"type": "cancelled", "hash": "abc"});
+        assert!(matches!(parse_sync_response(&cancelled), Some(Err(msg)) if msg == "Cancelled"));
+
+        let err_ev = serde_json::json!({"type": "error", "msg": "boom"});
+        assert!(matches!(parse_sync_response(&err_ev), Some(Err(msg)) if msg == "boom"));
     }
 }

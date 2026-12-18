@@ -163,6 +163,8 @@ impl CacheDir {
                 };
                 if name.starts_with(&format!("{hash}_instrumental_"))
                     || name.starts_with(&format!("{hash}_vocals_"))
+                    || (name.starts_with(&format!("{hash}_karaoke_")) && name.ends_with(".m4a"))
+                    || name == format!("{hash}_cache_manifest.json")
                     || is_variant_transcript_file(name, hash)
                 {
                     let _ = std::fs::remove_file(&path);
