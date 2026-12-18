@@ -129,7 +129,6 @@ export const DEFAULTS = {
   backing_vocals_in_karaoke: true,
   rmvpe_pitch_enabled: true,
   asr_engine: 'whisper',
-  asr_verify_lyrics: true,
   netease_lyrics_enabled: true,
   align_backend: 'mms',
   vocal_detection_threshold_pct: 0.15,
@@ -155,7 +154,6 @@ export const DEFAULTS = {
   | 'backing_vocals_in_karaoke'
   | 'rmvpe_pitch_enabled'
   | 'asr_engine'
-  | 'asr_verify_lyrics'
   | 'netease_lyrics_enabled'
   | 'align_backend'
   | 'vocal_detection_threshold_pct'
@@ -226,12 +224,11 @@ export function getAnalysisNav(isParakeet: boolean) {
         asrEngine: 4,
         whisperModel: -1,
         beamSize: -1,
-        asrVerifyLyrics: 5,
-        neteaseLyrics: 6,
-        alignBackend: 7,
-        autoAnalyze: 8,
-        vocalThreshold: 9,
-        batchSize: 10,
+        neteaseLyrics: 5,
+        alignBackend: 6,
+        autoAnalyze: 7,
+        vocalThreshold: 8,
+        batchSize: 9,
       }
     : {
         separator: 1,
@@ -240,12 +237,11 @@ export function getAnalysisNav(isParakeet: boolean) {
         asrEngine: 4,
         whisperModel: 5,
         beamSize: 6,
-        asrVerifyLyrics: 7,
-        neteaseLyrics: 8,
-        alignBackend: 9,
-        autoAnalyze: 10,
-        vocalThreshold: 11,
-        batchSize: 12,
+        neteaseLyrics: 7,
+        alignBackend: 8,
+        autoAnalyze: 9,
+        vocalThreshold: 10,
+        batchSize: 11,
       };
 }
 
@@ -267,7 +263,7 @@ export function getSettingsStops(
   }
 
   return isParakeet
-    ? [tabs, 1, 2, 2, 1, 2, 2, 1, 2, 1, NUMBER_PICKER_SIZE, 2]
-    : [tabs, 1, 2, 2, 1, 1, NUMBER_PICKER_SIZE, 2, 2, 1, 2, 1, NUMBER_PICKER_SIZE, 2];
+    ? [tabs, 1, 2, 2, 1, 2, 1, 2, 1, NUMBER_PICKER_SIZE, 2]
+    : [tabs, 1, 2, 2, 1, 1, NUMBER_PICKER_SIZE, 2, 1, 2, 1, NUMBER_PICKER_SIZE, 2];
 }
 

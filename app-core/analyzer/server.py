@@ -85,7 +85,6 @@ def process_song(cmd, device, *, cancel_event=None):
     skip_separation = bool(cmd.get("skip_separation", False))
     backing_vocals_in_karaoke = bool(cmd.get("backing_vocals_in_karaoke", True))
     rmvpe_pitch_enabled = bool(cmd.get("rmvpe_pitch_enabled", True))
-    asr_verify_lyrics = bool(cmd.get("asr_verify_lyrics", True))
 
     set_align_backend(cmd.get("align_backend", "mms"))
     set_vocal_threshold_pct(cmd.get("vocal_detection_threshold_pct"))
@@ -109,7 +108,6 @@ def process_song(cmd, device, *, cancel_event=None):
             skip_separation=skip_separation,
             backing_vocals_in_karaoke=backing_vocals_in_karaoke,
             rmvpe_pitch_enabled=rmvpe_pitch_enabled,
-            asr_verify_lyrics=asr_verify_lyrics,
             cancel_event=cancel_event,
         )
     finally:

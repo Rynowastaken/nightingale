@@ -22,7 +22,7 @@ if str(ANALYZER_DIR) not in sys.path:
     sys.path.insert(0, str(ANALYZER_DIR))
 
 import mms_align  # noqa: E402
-import qwen_asr_verify  # noqa: E402
+import qwen_asr  # noqa: E402
 import rmvpe_pitch  # noqa: E402
 from models import (  # noqa: E402
     ModelDownloadCancelledError,
@@ -286,11 +286,14 @@ class TestHeartbeatAndStageTransitions(unittest.TestCase):
                     ),
                 )
 
-            # Lyrics stage via qwen_asr_verify.verify_provider_lyrics
-            qwen_asr_verify.verify_provider_lyrics(
-                tone,
-                ["hello world", "second line"],
-                [{"start": 0.0, "end": 0.5}, {"start": 0.5, "end": 1.0}],
+            # Lyrics fallback stage via qwen_asr.transcribe_quiet_chunks (50s with quiet dip -> 2 chunks)
+            long_t = np.linspace(0.0, 50.0, sr * 50, endpoint=False, dtype=np.float32)
+            long_tone = 0.2 * np.sin(2 * np.pi * 220.0 * long_t)
+            long_tone[int(24.5 * sr) : int(25.5 * sr)] = 0.0
+            qwen_asr.transcribe_quiet_chunks(
+                long_tone,
+                sr=sr,
+                language="en",
                 transcribe_fn=lambda _chunk, _sr, _lang: "hello world",
             )
 

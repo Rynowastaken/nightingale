@@ -1280,7 +1280,6 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "backing_vocals_in_karaoke": config.backing_vocals_in_karaoke(),
         "rmvpe_pitch_enabled": config.rmvpe_pitch_enabled(),
         "engine": config.asr_engine(),
-        "asr_verify_lyrics": config.asr_verify_lyrics(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
     });

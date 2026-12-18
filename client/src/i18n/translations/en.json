@@ -1121,8 +1121,6 @@
   "remote.room.signOut": "Sign out",
   "remote.room.title": "Admin",
   "remote.room.tooManyAttempts": "Too many attempts. Try again in a minute.",
-  "settings.asrVerifyLyrics": "Qwen3-ASR Lyrics Verification & Fallback",
-  "settings.asrVerifyLyricsDescription": "Cross-checks provider lyrics against singing audio and transcribes missing lyrics without overwriting verified lyrics.",
   "settings.backingVocalsInKaraoke": "Keep Backing Harmonies in Karaoke",
   "settings.backingVocalsInKaraokeDescription": "Uses BS-RoFormer Karaoke to remove only the lead vocal while retaining backing vocals and chorus harmonies.",
   "settings.chineseLyricsOriginal": "Keep original",

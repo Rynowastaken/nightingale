@@ -749,8 +749,6 @@
   "settings.alignLyricsLeftCenterOrDescription": "播放時將歌詞左對齊、居中或右對齊",
   "settings.alignmentModel": "對齊模型",
   "settings.asrEngine": "ASR 引擎",
-  "settings.asrVerifyLyrics": "Qwen3-ASR 歌詞校驗與備援轉寫",
-  "settings.asrVerifyLyricsDescription": "將線上歌詞與人聲交叉核對，並在缺漏時自動轉寫，不會覆寫已匹配的優質歌詞。",
   "settings.autoAnalyze": "自動分析",
   "settings.automaticallyQueueEveryUnanalyzedSongDescription": "掃描結束後自動將每首未分析的歌曲加入佇列",
   "settings.backgroundAddForm.chooseFile": "選取檔案",

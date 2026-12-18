@@ -107,7 +107,6 @@ const analysisSettings = (config: AppConfig | undefined) => {
       separator: DEFAULTS.separator,
       backingVocalsInKaraoke: DEFAULTS.backing_vocals_in_karaoke,
       rmvpePitchEnabled: DEFAULTS.rmvpe_pitch_enabled,
-      asrVerifyLyrics: DEFAULTS.asr_verify_lyrics,
       neteaseLyricsEnabled: DEFAULTS.netease_lyrics_enabled,
       whisperModel: DEFAULTS.whisper_model,
       beamSize: DEFAULTS.beam_size,
@@ -124,7 +123,6 @@ const analysisSettings = (config: AppConfig | undefined) => {
     backingVocalsInKaraoke:
       config.backing_vocals_in_karaoke ?? DEFAULTS.backing_vocals_in_karaoke,
     rmvpePitchEnabled: config.rmvpe_pitch_enabled ?? DEFAULTS.rmvpe_pitch_enabled,
-    asrVerifyLyrics: config.asr_verify_lyrics ?? DEFAULTS.asr_verify_lyrics,
     neteaseLyricsEnabled: config.netease_lyrics_enabled ?? DEFAULTS.netease_lyrics_enabled,
     whisperModel: config.whisper_model ?? DEFAULTS.whisper_model,
     beamSize: config.beam_size ?? DEFAULTS.beam_size,
@@ -628,27 +626,6 @@ export const SettingsPage = () => {
                   </Field>
                 </>
               )}
-
-              <Field>
-                <Label>{t('settings.asrVerifyLyrics')}</Label>
-                <Hint>{t('settings.asrVerifyLyricsDescription')}</Hint>
-                <ButtonGroup>
-                  <Button
-                    variant={analysis.asrVerifyLyrics ? 'outline' : 'default'}
-                    onClick={() => mutate({ asr_verify_lyrics: false })}
-                    className={getFocusClassName(analysisNav.asrVerifyLyrics, 0)}
-                  >
-                    {t('common.states.off')}
-                  </Button>
-                  <Button
-                    variant={analysis.asrVerifyLyrics ? 'default' : 'outline'}
-                    onClick={() => mutate({ asr_verify_lyrics: true })}
-                    className={getFocusClassName(analysisNav.asrVerifyLyrics, 1)}
-                  >
-                    {t('common.states.on')}
-                  </Button>
-                </ButtonGroup>
-              </Field>
 
               <Field>
                 <Label>{t('settings.neteaseLyrics')}</Label>

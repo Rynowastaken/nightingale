@@ -182,7 +182,6 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   backing_vocals_in_karaoke: nullableBoolean,
   rmvpe_pitch_enabled: nullableBoolean,
   asr_engine: nullableString,
-  asr_verify_lyrics: nullableBoolean,
   netease_lyrics_enabled: nullableBoolean,
   align_backend: nullableString,
   vocal_detection_threshold_pct: nullableNumber,

@@ -313,8 +313,6 @@ pub struct AppConfig {
     pub rmvpe_pitch_enabled: Option<bool>,
     pub asr_engine: Option<String>,
     #[serde(default)]
-    pub asr_verify_lyrics: Option<bool>,
-    #[serde(default)]
     pub netease_lyrics_enabled: Option<bool>,
     pub align_backend: Option<String>,
     pub vocal_detection_threshold_pct: Option<f64>,
@@ -403,7 +401,6 @@ impl Default for AppConfig {
             backing_vocals_in_karaoke: Some(true),
             rmvpe_pitch_enabled: Some(true),
             asr_engine: None,
-            asr_verify_lyrics: Some(true),
             netease_lyrics_enabled: Some(true),
             align_backend: None,
             vocal_detection_threshold_pct: None,
@@ -453,9 +450,6 @@ impl AppConfig {
         }
         if self.rmvpe_pitch_enabled.is_none() {
             self.rmvpe_pitch_enabled = Some(true);
-        }
-        if self.asr_verify_lyrics.is_none() {
-            self.asr_verify_lyrics = Some(true);
         }
         if self.netease_lyrics_enabled.is_none() {
             self.netease_lyrics_enabled = Some(true);
@@ -696,10 +690,6 @@ impl AppConfig {
         self.asr_engine.as_deref().unwrap_or("whisper")
     }
 
-    pub fn asr_verify_lyrics(&self) -> bool {
-        self.asr_verify_lyrics.unwrap_or(true)
-    }
-
     pub fn netease_lyrics_enabled(&self) -> bool {
         self.netease_lyrics_enabled.unwrap_or(true)
     }
@@ -771,7 +761,6 @@ mod migration_tests {
         assert_eq!(cfg.align_backend(), "mms");
         assert!(cfg.backing_vocals_in_karaoke());
         assert!(cfg.rmvpe_pitch_enabled());
-        assert!(cfg.asr_verify_lyrics());
         assert!(cfg.netease_lyrics_enabled());
         assert_eq!(cfg.config_schema_version, Some(CONFIG_SCHEMA_VERSION));
     }
@@ -794,9 +783,23 @@ mod migration_tests {
         // New optional toggles get safe defaults.
         assert!(cfg.backing_vocals_in_karaoke());
         assert!(cfg.rmvpe_pitch_enabled());
-        assert!(cfg.asr_verify_lyrics());
         assert!(cfg.netease_lyrics_enabled());
         // Second migration call is a no-op.
         assert!(!cfg.migrate_settings());
+    }
+
+    #[test]
+    fn legacy_config_with_asr_verify_lyrics_still_loads_cleanly() {
+        let raw = r#"{
+            "separator": "roformer_2stage",
+            "align_backend": "mms",
+            "asr_verify_lyrics": true,
+            "netease_lyrics_enabled": true
+        }"#;
+        let cfg: AppConfig =
+            serde_json::from_str(raw).expect("legacy config with asr_verify_lyrics should load");
+        assert_eq!(cfg.separator(), "roformer_2stage");
+        assert_eq!(cfg.align_backend(), "mms");
+        assert!(cfg.netease_lyrics_enabled());
     }
 }

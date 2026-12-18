@@ -16,7 +16,7 @@ from stems import separate_stems, separate_stems_uvr
 from transcribe import transcribe_vocals
 from align import align_lyrics
 import mms_align
-import qwen_asr_verify
+import qwen_asr
 import rmvpe_pitch
 import roformer_split
 
@@ -205,14 +205,12 @@ def transcribe_or_align(
     language_override=None,
     whisper_model=None,
     pre_align_cleanup=None,
-    asr_verify_lyrics=True,
     pitch_ref=None,
     models_base=None,
     cancel_event=None,
 ):
-    """Choose between verified lyrics alignment and full transcription."""
+    """Align provider lyrics directly when present, or fall back to ASR transcription."""
     model_mgr = ModelManager(models_base, cancel_event=cancel_event) if models_base else None
-    verification = None
     audio_16k = None
 
     if lyrics_path and os.path.isfile(lyrics_path):
@@ -226,73 +224,6 @@ def transcribe_or_align(
         lines = [str(x) for x in (lyrics_data.get("lines") or [])]
         windows = lyrics_data.get("windows")
 
-        if asr_verify_lyrics and lines and vocals_path and os.path.isfile(vocals_path):
-            try:
-                emit_stage_progress(
-                    "lyrics",
-                    "Verifying provider lyrics with Qwen3-ASR...",
-                    stage_pct=None,
-                    indeterminate=True,
-                )
-                audio_16k = _load_mono_16k(vocals_path)
-                verification = qwen_asr_verify.verify_provider_lyrics(
-                    audio_16k,
-                    lines,
-                    windows,
-                    language=language_override,
-                    device=device,
-                    model_manager=model_mgr,
-                )
-            except ModelDownloadCancelledError:
-                raise
-            except qwen_asr_verify.QwenAsrWeightLoadError as e:
-                print(
-                    f"[nightingale:ERROR] Qwen3-ASR verification aborted due to weight mismatch: {e}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                verification = {
-                    "verdict": "unchecked",
-                    "should_use_provider": True,
-                    "reason": "qwen3_asr_weight_mismatch",
-                    "error": str(e),
-                }
-            except Exception as e:
-                print(f"[nightingale:LOG] Qwen3-ASR verification skipped: {e}", flush=True)
-                verification = {"verdict": "unchecked", "should_use_provider": True}
-
-        if verification and not verification.get("should_use_provider", True):
-            print(
-                "[nightingale:LOG] Provider lyrics rejected as wrong_song by Qwen3-ASR; "
-                "falling back to ASR transcription",
-                flush=True,
-            )
-            qwen_tx = None
-            if audio_16k is not None:
-                qwen_tx = qwen_asr_verify.transcribe_quiet_chunks(
-                    audio_16k,
-                    language=language_override,
-                    device=device,
-                    model_manager=model_mgr,
-                )
-            if qwen_tx is not None:
-                qwen_tx["verification"] = verification
-                return qwen_tx
-            tx = transcribe_vocals(
-                vocals_path,
-                audio_path,
-                device,
-                model_name=model_name,
-                beam_size=beam_size,
-                batch_size=batch_size,
-                engine=engine,
-                language_override=language_override,
-                whisper_model=whisper_model,
-                pre_align_cleanup=pre_align_cleanup,
-            )
-            tx["verification"] = verification
-            return tx
-
         align_backend = get_align_backend()
         if align_backend in ("mms", "wav2vec2") and lines and vocals_path and os.path.isfile(vocals_path):
             try:
@@ -302,8 +233,7 @@ def transcribe_or_align(
                     stage_pct=None,
                     indeterminate=True,
                 )
-                if audio_16k is None:
-                    audio_16k = _load_mono_16k(vocals_path)
+                audio_16k = _load_mono_16k(vocals_path)
                 pitch_midi = None
                 if isinstance(pitch_ref, dict):
                     pitch_midi = (pitch_ref.get("pitch") or {}).get("midi")
@@ -336,15 +266,12 @@ def transcribe_or_align(
                     )
                     pitch_ref["notes"] = aligned["notes"]
                     pitch_ref.setdefault("made", {})["aligner"] = aligned["backend_used"]
-                tx = {
+                return {
                     "language": language_override or "unknown",
                     "segments": aligned["segments"],
                     "source": "lyrics",
                     "align_backend": aligned["backend_used"],
                 }
-                if verification:
-                    tx["verification"] = verification
-                return tx
             except ModelDownloadCancelledError:
                 raise
             except Exception as e:
@@ -354,7 +281,7 @@ def transcribe_or_align(
                     flush=True,
                 )
 
-        tx = align_lyrics(
+        return align_lyrics(
             lyrics_path,
             vocals_path,
             device,
@@ -363,15 +290,12 @@ def transcribe_or_align(
             whisper_model=whisper_model,
             pre_align_cleanup=pre_align_cleanup,
         )
-        if verification:
-            tx["verification"] = verification
-        return tx
 
-    # No provider lyrics: try Qwen3-ASR if enabled, then fall back to Whisper / Parakeet.
-    if asr_verify_lyrics and vocals_path and os.path.isfile(vocals_path):
+    # No provider lyrics: try Qwen3-ASR fallback first, then fall back to Whisper / Parakeet.
+    if vocals_path and os.path.isfile(vocals_path):
         try:
             audio_16k = _load_mono_16k(vocals_path)
-            qwen_tx = qwen_asr_verify.transcribe_quiet_chunks(
+            qwen_tx = qwen_asr.transcribe_quiet_chunks(
                 audio_16k,
                 language=language_override,
                 device=device,
@@ -381,6 +305,12 @@ def transcribe_or_align(
                 return qwen_tx
         except ModelDownloadCancelledError:
             raise
+        except qwen_asr.QwenAsrWeightLoadError as e:
+            print(
+                f"[nightingale:ERROR] Qwen3-ASR fallback aborted due to weight mismatch: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
         except Exception as e:
             print(f"[nightingale:LOG] Qwen3-ASR transcription unavailable ({e}); using Whisper/Parakeet", flush=True)
 
@@ -396,7 +326,6 @@ def transcribe_or_align(
         whisper_model=whisper_model,
         pre_align_cleanup=pre_align_cleanup,
     )
-
 
 def run_pipeline(
     audio_path,
@@ -418,10 +347,9 @@ def run_pipeline(
     skip_separation=False,
     backing_vocals_in_karaoke=True,
     rmvpe_pitch_enabled=True,
-    asr_verify_lyrics=True,
     cancel_event=None,
 ):
-    """Full analysis pipeline: stem separation -> RMVPE pitch -> ASR verify/align -> save."""
+    """Full analysis pipeline: stem separation -> RMVPE pitch -> align/fallback ASR -> save."""
     os.makedirs(output_dir, exist_ok=True)
 
     transcript_path = os.path.join(output_dir, f"{file_hash}_transcript.json")
@@ -524,7 +452,6 @@ def run_pipeline(
             language_override=language_override,
             whisper_model=whisper_model,
             pre_align_cleanup=pre_align_cleanup,
-            asr_verify_lyrics=asr_verify_lyrics,
             pitch_ref=pitch_ref,
             models_base=models_base,
             cancel_event=cancel_event,

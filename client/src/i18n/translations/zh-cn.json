@@ -1121,8 +1121,6 @@
   "remote.room.signOut": "退出登录",
   "remote.room.title": "管理员",
   "remote.room.tooManyAttempts": "尝试次数过多，请一分钟后重试。",
-  "settings.asrVerifyLyrics": "Qwen3-ASR 歌词校验与兜底转写",
-  "settings.asrVerifyLyricsDescription": "将在线歌词与人声交叉核对，并在缺失时自动转写，不覆盖已匹配的优质歌词。",
   "settings.backingVocalsInKaraoke": "伴奏保留和声",
   "settings.backingVocalsInKaraokeDescription": "使用 BS-RoFormer Karaoke 仅消除主唱人声，保留背景和声与合唱。",
   "settings.chineseLyricsOriginal": "保留原文",

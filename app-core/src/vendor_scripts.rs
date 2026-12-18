@@ -21,7 +21,7 @@ const CJK_PY: &str = include_str!("../analyzer/cjk.py");
 const MODELS_PY: &str = include_str!("../analyzer/models.py");
 const ROFORMER_SPLIT_PY: &str = include_str!("../analyzer/roformer_split.py");
 const RMVPE_PITCH_PY: &str = include_str!("../analyzer/rmvpe_pitch.py");
-const QWEN_ASR_VERIFY_PY: &str = include_str!("../analyzer/qwen_asr_verify.py");
+const QWEN_ASR_PY: &str = include_str!("../analyzer/qwen_asr.py");
 const MMS_ALIGN_PY: &str = include_str!("../analyzer/mms_align.py");
 
 const FILES: &[(&str, &str)] = &[
@@ -46,7 +46,7 @@ const FILES: &[(&str, &str)] = &[
     ("models.py", MODELS_PY),
     ("roformer_split.py", ROFORMER_SPLIT_PY),
     ("rmvpe_pitch.py", RMVPE_PITCH_PY),
-    ("qwen_asr_verify.py", QWEN_ASR_VERIFY_PY),
+    ("qwen_asr.py", QWEN_ASR_PY),
     ("mms_align.py", MMS_ALIGN_PY),
 ];
 

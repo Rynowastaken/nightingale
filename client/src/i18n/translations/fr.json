@@ -1121,8 +1121,6 @@
   "remote.room.signOut": "Déconnexion",
   "remote.room.title": "Administration",
   "remote.room.tooManyAttempts": "Trop de tentatives. Réessayez dans une minute.",
-  "settings.asrVerifyLyrics": "Vérification et secours paroles Qwen3-ASR",
-  "settings.asrVerifyLyricsDescription": "Vérifie les paroles fournies par rapport au chant et transcrit si absentes sans écraser de bonnes paroles.",
   "settings.backingVocalsInKaraoke": "Conserver les chœurs en karaoké",
   "settings.backingVocalsInKaraokeDescription": "Utilise BS-RoFormer Karaoke pour retirer uniquement la voix principale tout en gardant les harmonies.",
   "settings.chineseLyricsOriginal": "Conserver le texte original",

@@ -1,4 +1,4 @@
-"""Unit tests for Qwen3-ASR verification/fallback and MMS/wav2vec2/CTC alignment."""
+"""Unit tests for Qwen3-ASR no-lyrics fallback and MMS/wav2vec2/CTC alignment."""
 
 from __future__ import annotations
 
@@ -13,78 +13,60 @@ if ANALYZER_DIR not in sys.path:
     sys.path.insert(0, ANALYZER_DIR)
 
 import mms_align
-import qwen_asr_verify
+import qwen_asr
 
 
-class TestQwenAsrVerify(unittest.TestCase):
-    def test_normalization_katakana_and_trad_simp(self) -> None:
-        self.assertEqual(
-            qwen_asr_verify.normalize_for_comparison("臺灣 櫻ノ詩！"),
-            qwen_asr_verify.normalize_for_comparison("台湾 樱の诗"),
-        )
+def _load_pipeline_module():
+    """Import pipeline.py without requiring GPU/torch in lightweight unit test envs."""
+    import importlib
+    import types
 
-    def test_kept_preserves_provider_lyrics(self) -> None:
-        audio = np.zeros(16000 * 12, dtype=np.float32)
-        lines = ["hello world", "singing together", "into the night"]
-        windows = [
-            {"start": 0.5, "end": 3.5},
-            {"start": 4.0, "end": 7.0},
-            {"start": 7.5, "end": 10.5},
-        ]
-        heard_iter = iter(["hello world", "singing together", "into the night"])
+    stubs = {}
+    if "torch" not in sys.modules:
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            stub_modules = {
+                "gpu": {"hard_free_gpu": lambda *_a, **_kw: None, "log_vram": lambda *_a, **_kw: None},
+                "whisper_compat": {"get_align_backend": lambda: "mms", "progress": lambda *_a, **_kw: None},
+                "align": {
+                    "align_lyrics": lambda *_a, **_kw: {"source": "lyrics", "segments": []},
+                    "get_align_backend": lambda: "mms",
+                    "set_align_backend": lambda *_a, **_kw: None,
+                },
+                "audio": {
+                    "normalize_tempo": lambda t: t,
+                    "progress": lambda *_a, **_kw: None,
+                    "set_vocal_threshold_pct": lambda *_a, **_kw: None,
+                },
+                "key_detect": {"detect_key": lambda *_a, **_kw: ("C major", 120.0), "normalize_tempo": lambda t: t},
+                "stems": {"separate_stems": lambda *_a, **_kw: ("", ""), "separate_stems_uvr": lambda *_a, **_kw: ("", "")},
+                "transcribe": {"transcribe_vocals": lambda *_a, **_kw: {"source": "whisper", "segments": []}},
+            }
+            for mod_name, attrs in stub_modules.items():
+                if mod_name not in sys.modules:
+                    m = types.ModuleType(mod_name)
+                    for k, v in attrs.items():
+                        setattr(m, k, v)
+                    sys.modules[mod_name] = m
+                    stubs[mod_name] = m
+    return importlib.import_module("pipeline")
 
-        res = qwen_asr_verify.verify_provider_lyrics(
-            audio,
-            lines,
-            windows,
-            transcribe_fn=lambda _chunk, _sr, _lang: next(heard_iter),
-        )
-        self.assertEqual(res["verdict"], "kept")
-        self.assertTrue(res["should_use_provider"])
-        self.assertEqual(res["matched"], 3)
-        self.assertEqual(res["failed"], 0)
 
-    def test_doubtful_does_not_silently_overwrite_provider(self) -> None:
-        audio = np.zeros(16000 * 12, dtype=np.float32)
-        lines = ["line one match", "line two", "line three", "line four"]
-        windows = [{"start": i * 2.5, "end": (i + 1) * 2.5} for i in range(4)]
-        # 1 out of 4 matches => 25% => doubtful (>= 20% and < 50%)
-        heard_iter = iter(["line one match", "completely different", "xyz", "abc"])
-
-        res = qwen_asr_verify.verify_provider_lyrics(
-            audio,
-            lines,
-            windows,
-            transcribe_fn=lambda _chunk, _sr, _lang: next(heard_iter),
-        )
-        self.assertEqual(res["verdict"], "doubtful")
-        self.assertTrue(res["should_use_provider"])
-
-    def test_wrong_song_rejects_provider_and_chunked_fallback_works(self) -> None:
+class TestQwenAsrFallbackAndPipeline(unittest.TestCase):
+    def test_split_quiet_chunks_and_transcribe_fallback(self) -> None:
         sr = 16000
         # 50 seconds with a quiet dip around 25s
         t = np.linspace(0, 50, sr * 50, endpoint=False, dtype=np.float32)
         audio = 0.2 * np.sin(2 * np.pi * 220 * t)
         audio[int(24.5 * sr) : int(25.5 * sr)] = 0.0
 
-        lines = ["wrong song line one", "wrong song line two", "wrong song line three"]
-        windows = [{"start": 1.0, "end": 4.0}, {"start": 5.0, "end": 8.0}, {"start": 9.0, "end": 12.0}]
-
-        res = qwen_asr_verify.verify_provider_lyrics(
-            audio,
-            lines,
-            windows,
-            transcribe_fn=lambda _chunk, _sr, _lang: "totally unrelated lyrics",
-        )
-        self.assertEqual(res["verdict"], "wrong_song")
-        self.assertFalse(res["should_use_provider"])
-
-        chunks = qwen_asr_verify.split_quiet_chunks(audio, sr=sr)
+        chunks = qwen_asr.split_quiet_chunks(audio, sr=sr)
         self.assertEqual(len(chunks), 2)
         self.assertGreaterEqual(chunks[0][1], 24.0)
         self.assertLessEqual(chunks[0][1], 26.0)
 
-        transcript = qwen_asr_verify.transcribe_quiet_chunks(
+        transcript = qwen_asr.transcribe_quiet_chunks(
             audio,
             sr=sr,
             language="en",
@@ -95,17 +77,139 @@ class TestQwenAsrVerify(unittest.TestCase):
         self.assertEqual(transcript["source"], "qwen3_asr")
         self.assertEqual(len(transcript["segments"]), 2)
 
-    def test_unavailable_model_returns_unchecked_and_keeps_provider(self) -> None:
+    def test_unavailable_qwen_model_returns_none(self) -> None:
         audio = np.zeros(16000 * 6, dtype=np.float32)
-        res = qwen_asr_verify.verify_provider_lyrics(
+        res = qwen_asr.transcribe_quiet_chunks(
             audio,
-            ["good provider line"],
-            [{"start": 0.5, "end": 3.0}],
             transcribe_fn=None,
             model_manager=None,
         )
-        self.assertEqual(res["verdict"], "unchecked")
-        self.assertTrue(res["should_use_provider"])
+        self.assertIsNone(res)
+
+    def test_lrclib_provider_lyrics_accepted_directly_without_asr(self) -> None:
+        import json
+        import tempfile
+        from unittest import mock
+        pipeline = _load_pipeline_module()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vocals_path = os.path.join(tmp, "vocals.wav")
+            lyrics_path = os.path.join(tmp, "lyrics.json")
+            with open(vocals_path, "wb") as f:
+                f.write(b"RIFF")
+            with open(lyrics_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "source": "lrclib",
+                        "lines": ["hello world", "second line"],
+                        "windows": [{"start": 0.5, "end": 2.0}, {"start": 2.5, "end": 4.0}],
+                    },
+                    f,
+                )
+
+            with (
+                mock.patch.object(pipeline, "get_align_backend", return_value="mms"),
+                mock.patch.object(pipeline, "_load_mono_16k", return_value=np.zeros(16000 * 5, dtype=np.float32)),
+                mock.patch.object(
+                    pipeline.mms_align,
+                    "align_lines_with_fallback",
+                    return_value={"segments": [{"text": "hello world", "start": 0.5, "end": 2.0, "words": []}], "backend_used": "mms"},
+                ) as mock_align,
+                mock.patch.object(pipeline.qwen_asr, "transcribe_quiet_chunks") as mock_qwen,
+                mock.patch.object(pipeline, "transcribe_vocals") as mock_whisper,
+            ):
+                tx = pipeline.transcribe_or_align(
+                    vocals_path,
+                    vocals_path,
+                    "cpu",
+                    model_name="large-v3",
+                    lyrics_path=lyrics_path,
+                    language_override="en",
+                )
+            self.assertEqual(tx["source"], "lyrics")
+            self.assertNotIn("verification", tx)
+            mock_align.assert_called_once()
+            mock_qwen.assert_not_called()
+            mock_whisper.assert_not_called()
+
+    def test_netease_provider_lyrics_accepted_directly_without_asr(self) -> None:
+        import json
+        import tempfile
+        from unittest import mock
+        pipeline = _load_pipeline_module()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vocals_path = os.path.join(tmp, "vocals.wav")
+            lyrics_path = os.path.join(tmp, "lyrics.json")
+            with open(vocals_path, "wb") as f:
+                f.write(b"RIFF")
+            with open(lyrics_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "source": "netease",
+                        "lines": ["夜空中最亮的星"],
+                        "windows": [{"start": 1.0, "end": 4.0}],
+                    },
+                    f,
+                )
+
+            with (
+                mock.patch.object(pipeline, "get_align_backend", return_value="mms"),
+                mock.patch.object(pipeline, "_load_mono_16k", return_value=np.zeros(16000 * 5, dtype=np.float32)),
+                mock.patch.object(
+                    pipeline.mms_align,
+                    "align_lines_with_fallback",
+                    return_value={"segments": [{"text": "夜空中最亮的星", "start": 1.0, "end": 4.0, "words": []}], "backend_used": "mms"},
+                ) as mock_align,
+                mock.patch.object(pipeline.qwen_asr, "transcribe_quiet_chunks") as mock_qwen,
+                mock.patch.object(pipeline, "transcribe_vocals") as mock_whisper,
+            ):
+                tx = pipeline.transcribe_or_align(
+                    vocals_path,
+                    vocals_path,
+                    "cpu",
+                    model_name="large-v3",
+                    lyrics_path=lyrics_path,
+                    language_override="zh",
+                )
+            self.assertEqual(tx["source"], "lyrics")
+            self.assertNotIn("verification", tx)
+            mock_align.assert_called_once()
+            mock_qwen.assert_not_called()
+            mock_whisper.assert_not_called()
+
+    def test_no_provider_lyrics_runs_qwen_asr_fallback(self) -> None:
+        import tempfile
+        from unittest import mock
+        pipeline = _load_pipeline_module()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vocals_path = os.path.join(tmp, "vocals.wav")
+            with open(vocals_path, "wb") as f:
+                f.write(b"RIFF")
+
+            expected = {
+                "language": "en",
+                "segments": [{"text": "transcribed line", "start": 0.0, "end": 5.0, "words": []}],
+                "source": "qwen3_asr",
+                "asr_model": qwen_asr.ASR_DISPLAY_NAME,
+            }
+            with (
+                mock.patch.object(pipeline, "_load_mono_16k", return_value=np.zeros(16000 * 5, dtype=np.float32)),
+                mock.patch.object(pipeline.qwen_asr, "transcribe_quiet_chunks", return_value=expected) as mock_qwen,
+                mock.patch.object(pipeline, "transcribe_vocals") as mock_whisper,
+            ):
+                tx = pipeline.transcribe_or_align(
+                    vocals_path,
+                    vocals_path,
+                    "cpu",
+                    model_name="large-v3",
+                    lyrics_path=None,
+                    language_override="en",
+                )
+            self.assertEqual(tx["source"], "qwen3_asr")
+            mock_qwen.assert_called_once()
+            mock_whisper.assert_not_called()
 
 
 class TestMmsAlignmentAndCharPitch(unittest.TestCase):
@@ -271,7 +375,7 @@ class TestQwenWeightRemapAndLogNoise(unittest.TestCase):
             "lm_head.weight",
         }
 
-        remapped, unmapped = qwen_asr_verify.remap_qwen3_asr_state_dict(
+        remapped, unmapped = qwen_asr.remap_qwen3_asr_state_dict(
             raw_checkpoint, target_keys
         )
         self.assertEqual(unmapped, [])
@@ -283,11 +387,11 @@ class TestQwenWeightRemapAndLogNoise(unittest.TestCase):
 
         # Validating zero missing / zero unexpected must pass silently.
         missing = sorted(target_keys - set(remapped.keys()))
-        qwen_asr_verify.validate_loaded_state_dict(missing, unmapped)
+        qwen_asr.validate_loaded_state_dict(missing, unmapped)
 
     def test_qwen3_weight_load_validation_fails_loudly_on_missing_or_unexpected(self) -> None:
-        with self.assertRaises(qwen_asr_verify.QwenAsrWeightLoadError) as ctx:
-            qwen_asr_verify.validate_loaded_state_dict(
+        with self.assertRaises(qwen_asr.QwenAsrWeightLoadError) as ctx:
+            qwen_asr.validate_loaded_state_dict(
                 missing_keys=["model.audio_tower.conv1.weight", "model.language_model.norm.weight"],
                 unexpected_keys=["thinker.audio_tower.conv1.weight"],
             )
@@ -297,7 +401,7 @@ class TestQwenWeightRemapAndLogNoise(unittest.TestCase):
         self.assertEqual(len(ctx.exception.unexpected_keys), 1)
 
         # Explicitly allowlisted tied lm_head.weight is permitted when nothing else is missing.
-        qwen_asr_verify.validate_loaded_state_dict(
+        qwen_asr.validate_loaded_state_dict(
             missing_keys=["lm_head.weight"],
             unexpected_keys=[],
             allowed_missing={"lm_head.weight"},
