@@ -29,5 +29,5 @@ React UI -> typed bridge/client port -> HTTP/WS adapter -------+
 - Keep shared behavior single-sourced. Reuse an existing module or extract the smallest cohesive shared operation when two paths implement the same contract; do not force unrelated behavior through abstractions merely to remove similar syntax.
 - Centralize frontend runtime selection behind typed bridge/client boundaries. Feature clients validate external responses and must not independently branch between Tauri and HTTP.
 - Keep route and page components as composition shells. Put feature behavior in cohesive hooks, contexts, atoms, query modules, or providers; split independently meaningful UI into components instead of accumulating render helpers and state machines in pages.
-- Reuse shadcn primitives from `client/src/components/ui/`; do not create wrapper layers without repeated product behavior that needs them.
+- Reuse shadcn primitives from `client/src/shared/components/ui/`; do not create wrapper layers without repeated product behavior that needs them.
 - Keep effects at system edges. Time, randomness, network, storage, microphone/audio devices, subprocesses, and filesystem access need narrow interfaces when they influence behavior.

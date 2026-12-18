@@ -11,7 +11,7 @@ globs:
 # CSS, Tailwind, and shadcn
 
 - Use Tailwind v4 utilities and existing design tokens for component styling. Keep true global CSS limited to Tailwind imports, reset/document defaults, root tokens, theme definitions, and application-wide primitives.
-- Reuse shadcn primitives in `client/src/components/ui/` and compose them with `cn` from `client/src/lib/utils.ts`. Do not duplicate primitives or create wrappers without repeated product behavior.
+- Reuse shadcn primitives in `client/src/shared/components/ui/` and compose them with `cn` from `client/src/shared/utils/cn.ts`. Do not duplicate primitives or create wrappers without repeated product behavior.
 - Treat shadcn primitives as repository code, but avoid changing them for one feature when composition or a local class is enough. Preserve accessibility behavior and variant contracts.
 - Prefer semantic utilities and existing CSS variables. Do not add arbitrary values when a token or standard utility expresses the design. Extract repeated class groups only when they encode a real reusable variant or component.
 - Resolve conflicting Tailwind classes deliberately with `cn`/`tailwind-merge`. Do not build class names dynamically in forms Tailwind cannot statically detect.

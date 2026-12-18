@@ -76,3 +76,24 @@ Once your discussion is approved:
 
 Not sure whether something is worth proposing? Open a discussion and ask — that's
 exactly what it's for.
+
+## Development & Verification
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate and module layout. Before opening a PR, format and verify all affected layers:
+
+- **Rust** (`rustfmt` + strict workspace Clippy lints — `unwrap_used`, `unsafe_code`, `print_stdout`, `todo` are denied):
+  ```bash
+  cargo fmt --all
+  cargo clippy -p app-api -p app-core -p server --all-targets -- -D warnings
+  cargo test -p app-api -p app-core -p server --locked
+  ```
+- **Frontend** (`oxfmt` / `oxlint` via `pnpm --dir client` + Node unit tests):
+  ```bash
+  pnpm --dir client format
+  pnpm --dir client quality
+  node --test client/tests/analysis-progress.test.mjs client/tests/clipboard-fallback.test.mjs client/tests/score-engine.test.mjs
+  ```
+- **Python Analyzer** (`ruff` for formatting/linting + `unittest`):
+  ```bash
+  python3 -m unittest discover -s app-core/analyzer/tests -v
+  ```

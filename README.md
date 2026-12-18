@@ -54,6 +54,9 @@ See [Getting Started](https://nightingale.cafe/docs/getting-started.html) for se
 
 ## Documentation
 
+- [Architecture & Module Map](ARCHITECTURE.md)
+- [KTV / Room & LAN Setup](docs/KTV.md)
+- [Third-Party Notices & Model Licenses](THIRD_PARTY_NOTICES.md)
 - [Library sources](https://nightingale.cafe/docs/library-sources.html)
 - [Lyrics and transcription](https://nightingale.cafe/docs/lyrics.html)
 - [Controls](https://nightingale.cafe/docs/controls.html)
@@ -120,11 +123,26 @@ Create a production bundle for the current platform with:
 cargo desktop build
 ```
 
-Before submitting application changes, run the repository checks:
+### LAN HTTP & Online Import Runtime Notes
+
+- **LAN Binding & QR Codes**: The self-hosted `server` binds `0.0.0.0:8080` by default (`--bind`, `--host`, `--port`, or `NIGHTINGALE_BIND` / `NIGHTINGALE_HOST` / `NIGHTINGALE_PORT`). The desktop app exposes only the pairing-token phone queue (`/q`) and scoped background upload (`/bg-upload?token=...`) on `0.0.0.0:64449`. Override QR URLs on multi-NIC/VPN/Docker hosts with `NIGHTINGALE_LAN_IP` or `NIGHTINGALE_REMOTE_URL`. Plain-HTTP LAN cookies use `HttpOnly; SameSite=Lax` (adding `Secure` automatically behind HTTPS reverse proxies).
+- **YouTube JavaScript Runtime (`yt-dlp` EJS)**: YouTube extraction uses `--no-js-runtimes --js-runtimes <deno|node>:<path>` (Deno `2.3.0+` preferred, Node.js `22.0.0+` fallback; Bilibili skips JS runtime flags). Resolution order: env overrides (`NIGHTINGALE_JS_RUNTIME`, `NIGHTINGALE_DENO_PATH`, `NIGHTINGALE_NODE_PATH`) → bundled → managed/vendor → `PATH` / user install. Self-hosted servers disable host browser cookie reading unless `NIGHTINGALE_ALLOW_SERVER_BROWSER_COOKIES=1`.
+
+### Running Tests & Checks
 
 ```bash
+# Rust formatting, lints, and unit tests
+cargo fmt --all --check
+cargo clippy -p app-api -p app-core -p server --all-targets -- -D warnings
+cargo test -p app-api -p app-core -p server --locked
+
+# Python analyzer unit tests
+python3 -m unittest discover -s app-core/analyzer/tests -v
+
+# Frontend checks & unit tests
 pnpm --dir client format
 pnpm --dir client quality
+node --test client/tests/analysis-progress.test.mjs client/tests/clipboard-fallback.test.mjs client/tests/score-engine.test.mjs
 ```
 
 Website and guide tooling runs separately from `site/`; use `pnpm --dir site build` to validate those changes.

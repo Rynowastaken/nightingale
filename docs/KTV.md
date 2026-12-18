@@ -177,3 +177,10 @@ Terminal media HTTP 403 and 567 failures are displayed separately from login,
 membership and generic network failures; the response does not establish that
 an IP address has been blocked. No proxy, alternate account or access-policy
 override is selected automatically.
+
+## LAN & Plain-HTTP Reference
+
+- **Ports**: Self-hosted `server` binds `0.0.0.0:8080` (`--bind` / `--host` / `--port` or `NIGHTINGALE_BIND` / `NIGHTINGALE_HOST` / `NIGHTINGALE_PORT`). Desktop app exposes only the phone queue (`/q`) and scoped background upload (`/bg-upload?token=...`) on `0.0.0.0:64449` while keeping the local media server on `127.0.0.1`.
+- **Multi-NIC / VPN / Docker QR Override**: Auto-detection prefers RFC 1918 LAN routes ahead of VPN/CGNAT. Set `NIGHTINGALE_LAN_IP=<ip>` or `NIGHTINGALE_REMOTE_URL=http://<ip>:<port>` to pin QR URLs.
+- **Plain-HTTP Compatibility & Security**: Private LAN origins are allowed via CORS with credentials; cookies use `HttpOnly; SameSite=Lax` (adding `Secure` automatically when `X-Forwarded-Proto: https` or `Forwarded: proto=https` is set); copy buttons fall back cleanly from `navigator.clipboard` to `execCommand('copy')`. Only expose plain HTTP on trusted private networks, and allow TCP `8080`/`64449` in your host firewall.
+- **Online Import (`yt-dlp` EJS & Cookies)**: YouTube invokes `yt-dlp` with `--no-js-runtimes --js-runtimes <deno|node>:<path>` (Deno 2.3+ preferred, Node 22+ fallback; override via `NIGHTINGALE_JS_RUNTIME`, `NIGHTINGALE_DENO_PATH`, `NIGHTINGALE_NODE_PATH`). Bilibili does not use a JS runtime. Local browser cookie import is disabled on self-hosted servers unless `NIGHTINGALE_ALLOW_SERVER_BROWSER_COOKIES=1`.
