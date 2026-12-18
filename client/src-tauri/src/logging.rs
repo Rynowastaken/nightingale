@@ -1,8 +1,13 @@
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 pub(crate) fn init() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,app_core=debug,client_lib=debug"));
+    let default_filter = if cfg!(debug_assertions) {
+        "info,app_core=debug,client_lib=debug"
+    } else {
+        "info"
+    };
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
     let registry = tracing_subscriber::registry()
         .with(filter)
         .with(fmt::layer());

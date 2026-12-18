@@ -424,6 +424,16 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
+static CONFIG_CACHE: std::sync::LazyLock<std::sync::RwLock<Option<(PathBuf, AppConfig)>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
+
+/// Clears the in-memory `AppConfig` cache (called when data roots change).
+pub(crate) fn invalidate_config_cache() {
+    if let Ok(mut guard) = CONFIG_CACHE.write() {
+        *guard = None;
+    }
+}
+
 impl AppConfig {
     pub fn default_data_path() -> PathBuf {
         crate::cache::default_nightingale_dir()
@@ -565,6 +575,12 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let path = config_path();
+        if let Ok(guard) = CONFIG_CACHE.read()
+            && let Some((cached_path, cached_cfg)) = guard.as_ref()
+            && cached_path == &path
+        {
+            return cached_cfg.clone();
+        }
 
         let loaded = if path.is_file() {
             std::fs::read_to_string(&path).ok().and_then(|s| {
@@ -631,6 +647,8 @@ impl AppConfig {
 
         if should_save {
             config.save();
+        } else if let Ok(mut guard) = CONFIG_CACHE.write() {
+            *guard = Some((path, config.clone()));
         }
 
         config
@@ -641,8 +659,17 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let mut for_disk = self.clone();
-        for_disk.normalize_library_sources();
+        let mut normalized = self.clone();
+        normalized.normalize_library_sources();
+        for entry in &mut normalized.library_sources {
+            entry.label = entry.source.display_label();
+        }
+        normalized.library_source = normalized
+            .library_sources
+            .first()
+            .map(|entry| entry.source.clone());
+
+        let mut for_disk = normalized.clone();
         for entry in &mut for_disk.library_sources {
             let source = std::mem::replace(
                 &mut entry.source,
@@ -651,7 +678,6 @@ impl AppConfig {
                 },
             );
             entry.source = source.map_secret(secret::encrypt_string);
-            entry.label = entry.source.display_label();
         }
         for_disk.library_source = for_disk
             .library_sources
@@ -659,6 +685,9 @@ impl AppConfig {
             .map(|entry| entry.source.clone());
         if let Ok(json) = serde_json::to_string_pretty(&for_disk) {
             let _ = std::fs::write(&path, json);
+        }
+        if let Ok(mut guard) = CONFIG_CACHE.write() {
+            *guard = Some((path, normalized));
         }
     }
 

@@ -24,6 +24,7 @@ use super::sql_functions::{
 type SongQuery = songs::BoxedQuery<'static, Sqlite>;
 
 const UNKNOWN_GENRE: &str = "unknown_genre";
+const LIBRARY_META_ROW_ID: i64 = 1;
 
 #[derive(Clone, Copy)]
 enum ExtraFilter {
@@ -52,7 +53,7 @@ pub(super) fn load_meta_on_conn(
     conn: &mut SqliteConnection,
 ) -> Result<SongsMeta, NightingaleError> {
     let (folder, scan_count, scan_source_id) = library_meta::table
-        .find(1_i64)
+        .find(LIBRARY_META_ROW_ID)
         .select((
             library_meta::folder,
             library_meta::scan_count,

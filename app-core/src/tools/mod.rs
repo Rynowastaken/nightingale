@@ -1569,9 +1569,17 @@ pub fn cleanup_stale_staging(tools_root: &Path) {
 
 pub fn get_tool_status(kind: ToolKind) -> ToolStatusInfo {
     let env = ToolSearchEnv::from_system();
-    let resolved = resolve_tool_in(kind, &env);
-    let pinned = pinned_asset_for_current_platform(kind);
     let state_file = read_state_file(&env.tools_root);
+    get_tool_status_in(kind, &env, &state_file)
+}
+
+fn get_tool_status_in(
+    kind: ToolKind,
+    env: &ToolSearchEnv,
+    state_file: &ToolManagerStateFile,
+) -> ToolStatusInfo {
+    let resolved = resolve_tool_in(kind, env);
+    let pinned = pinned_asset_for_current_platform(kind);
     let pkg = kind.storage_package_for(env.os);
     let available_update = state_file
         .available_updates
@@ -1633,9 +1641,12 @@ pub fn get_tool_status(kind: ToolKind) -> ToolStatusInfo {
 }
 
 pub fn get_tools_overview() -> ToolsOverview {
-    let tools_root = tools_dir();
-    let state_file = read_state_file(&tools_root);
-    let tools = ToolKind::ALL.into_iter().map(get_tool_status).collect();
+    let env = ToolSearchEnv::from_system();
+    let state_file = read_state_file(&env.tools_root);
+    let tools = ToolKind::ALL
+        .into_iter()
+        .map(|kind| get_tool_status_in(kind, &env, &state_file))
+        .collect();
     ToolsOverview {
         tools,
         last_checked_unix: state_file.last_checked_unix,
@@ -1716,32 +1727,42 @@ pub fn check_tool_updates(force: bool) -> Result<ToolsOverview, String> {
         ),
     ];
 
-    let mut any_succeeded = false;
-    for (api_url, kind, is_list) in checks {
-        let resp = agent
-            .get(api_url)
-            .header("Accept", "application/vnd.github+json")
-            .call();
-        let Ok(resp) = resp else {
-            continue;
-        };
-        let Ok(json_val) = resp.into_body().read_json::<serde_json::Value>() else {
-            continue;
-        };
-        any_succeeded = true;
-
-        let release_obj = if is_list {
-            json_val
-                .as_array()
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|r| r.get("tag_name").and_then(|t| t.as_str()) != Some("latest"))
+    let fetched: Vec<(ToolKind, Option<serde_json::Value>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = checks
+            .into_iter()
+            .map(|(api_url, kind, is_list)| {
+                let agent = &agent;
+                scope.spawn(move || {
+                    let resp = agent
+                        .get(api_url)
+                        .header("Accept", "application/vnd.github+json")
+                        .call()
+                        .ok()?;
+                    let json_val = resp.into_body().read_json::<serde_json::Value>().ok()?;
+                    let release_obj = if is_list {
+                        json_val
+                            .as_array()
+                            .and_then(|arr| {
+                                arr.iter().find(|r| {
+                                    r.get("tag_name").and_then(|t| t.as_str()) != Some("latest")
+                                })
+                            })
+                            .cloned()
+                    } else {
+                        Some(json_val)
+                    };
+                    Some((kind, release_obj))
                 })
-                .cloned()
-        } else {
-            Some(json_val)
-        };
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect()
+    });
 
+    let any_succeeded = !fetched.is_empty();
+    for (kind, release_obj) in fetched {
         if let Some(rel) = release_obj
             && let Some(spec) = parse_github_release_asset(kind, os, arch, &rel)
             && let Some(sha) = spec.sha256
@@ -1781,18 +1802,26 @@ pub fn check_tool_updates(force: bool) -> Result<ToolsOverview, String> {
 pub fn run_background_bootstrap() {
     cleanup_stale_staging(&tools_dir());
 
-    for kind in [ToolKind::YtDlp, ToolKind::Ffmpeg, ToolKind::Deno] {
-        if resolve_tool(kind).is_none()
-            && let Err(err) = ensure_tool(kind, false)
-        {
-            tracing::warn!(
-                tool = kind.id(),
-                error_kind = ?err.kind,
-                "[tools] background bootstrap skipped/failed: {}",
-                err.message
-            );
+    let env = ToolSearchEnv::from_system();
+    let missing: Vec<ToolKind> = [ToolKind::YtDlp, ToolKind::Ffmpeg, ToolKind::Deno]
+        .into_iter()
+        .filter(|&kind| resolve_tool_in(kind, &env).is_none())
+        .collect();
+
+    std::thread::scope(|scope| {
+        for kind in missing {
+            scope.spawn(move || {
+                if let Err(err) = ensure_tool(kind, false) {
+                    tracing::warn!(
+                        tool = kind.id(),
+                        error_kind = ?err.kind,
+                        "[tools] background bootstrap skipped/failed: {}",
+                        err.message
+                    );
+                }
+            });
         }
-    }
+    });
 
     if let Err(err) = check_tool_updates(false) {
         tracing::debug!("[tools] daily update check skipped: {err}");

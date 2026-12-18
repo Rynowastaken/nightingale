@@ -294,7 +294,9 @@ pub fn set_default_data_path(path: PathBuf) -> Result<(), String> {
     }
     DEFAULT_DATA_PATH_OVERRIDE
         .set(path)
-        .map_err(|_| "default data path already configured".into())
+        .map_err(|_| "default data path already configured".to_string())?;
+    crate::config::invalidate_config_cache();
+    Ok(())
 }
 
 pub fn nightingale_dir() -> PathBuf {
@@ -689,6 +691,7 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
     crate::library_db::rebase_song_album_art_paths(&old_root, &new_root)?;
     crate::library_db::reconnect_library_at_root(&new_root)?;
 
+    crate::config::invalidate_config_cache();
     let mut cfg = crate::config::AppConfig::load();
     cfg.data_path = Some(new_root.clone());
     cfg.save();

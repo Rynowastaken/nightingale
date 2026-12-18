@@ -11,7 +11,7 @@ use std::{
 use app_api::{CommandRuntime, CommandState};
 use app_core::{AppConfig, SongsStore, WindowState};
 use backgrounds::import_custom_background;
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use microphones::{
     list_microphones, set_mic_monitoring, set_monitor_gain, start_mic_capture, stop_mic_capture,
 };
@@ -298,10 +298,13 @@ fn window_immersive(window: WebviewWindow) -> Result<bool, String> {
     {
         let inner = window.inner_size().map_err(|e| e.to_string())?;
         if let Some(monitor) = window.current_monitor().map_err(|e| e.to_string())? {
-            let ms = monitor.size();
-            let dw = (inner.width as i32 - ms.width as i32).abs();
-            let dh = (inner.height as i32 - ms.height as i32).abs();
-            if dw <= 2 && dh <= 2 {
+            const MACOS_FULLSCREEN_TOLERANCE_PX: i32 = 2;
+            let monitor_size = monitor.size();
+            let width_delta = (inner.width as i32 - monitor_size.width as i32).abs();
+            let height_delta = (inner.height as i32 - monitor_size.height as i32).abs();
+            if width_delta <= MACOS_FULLSCREEN_TOLERANCE_PX
+                && height_delta <= MACOS_FULLSCREEN_TOLERANCE_PX
+            {
                 return Ok(true);
             }
         }
@@ -407,15 +410,15 @@ pub fn run() {
                     .map_err(|e| format!("failed to allow asset protocol for cache path: {e}"))?;
             }
             let json = serde_json::to_string(&config).map_err(|e| e.to_string())?;
-            let b64 = B64.encode(json.as_bytes());
+            let b64 = BASE64_STANDARD.encode(json.as_bytes());
 
             let songs_meta = SongsStore::load_meta();
             let meta_json = serde_json::to_string(&songs_meta).map_err(|e| e.to_string())?;
-            let meta_b64 = B64.encode(meta_json.as_bytes());
+            let meta_b64 = BASE64_STANDARD.encode(meta_json.as_bytes());
 
             let endpoint_json =
                 serde_json::to_string(&media_endpoint).map_err(|e| e.to_string())?;
-            let endpoint_b64 = B64.encode(endpoint_json.as_bytes());
+            let endpoint_b64 = BASE64_STANDARD.encode(endpoint_json.as_bytes());
 
             let init_script = format!(
                 "window.__NIGHTINGALE_APP_CONFIG__ = JSON.parse(atob('{b64}')); \

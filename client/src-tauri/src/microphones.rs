@@ -185,8 +185,25 @@ where
     push(&floats);
 }
 
+const MAX_STACK_CHANNELS: usize = 16;
+const MIC_DRAIN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(4);
+
 fn strongest_input_channel(data: &[f32], channels: usize) -> usize {
-    let mut energy = vec![0.0; channels];
+    if channels <= MAX_STACK_CHANNELS {
+        let mut energy = [0.0_f32; MAX_STACK_CHANNELS];
+        for frame in data.chunks(channels) {
+            for (channel, sample) in frame.iter().enumerate() {
+                energy[channel] += sample * sample;
+            }
+        }
+        return energy[..channels]
+            .iter()
+            .enumerate()
+            .max_by(|(_, left), (_, right)| left.total_cmp(right))
+            .map_or(0, |(channel, _)| channel);
+    }
+
+    let mut energy = vec![0.0_f32; channels];
     for frame in data.chunks(channels) {
         for (channel, sample) in frame.iter().enumerate() {
             energy[channel] += sample * sample;
@@ -773,10 +790,10 @@ fn run_mic_loop(
         sample_rate: default_cfg.sample_rate(),
         buffer_size: cpal::BufferSize::Default,
     };
-    let sr = config.sample_rate;
+    let sample_rate = config.sample_rate;
 
     info!(
-        "[mic] opening '{name}': {sr} Hz, {}ch, {sample_format:?}",
+        "[mic] opening '{name}': {sample_rate} Hz, {}ch, {sample_format:?}",
         config.channels
     );
 
@@ -799,12 +816,11 @@ fn run_mic_loop(
         return;
     }
 
-    let sleep_dur = std::time::Duration::from_millis(4);
     let mut monitor_stream = None;
     let mut monitor_attempted = false;
 
     loop {
-        std::thread::sleep(sleep_dur);
+        std::thread::sleep(MIC_DRAIN_POLL_INTERVAL);
 
         if shutdown.load(Ordering::Relaxed) {
             break;
@@ -819,7 +835,7 @@ fn run_mic_loop(
                     .and_then(|output_device| {
                         try_build_output_stream(
                             &output_device,
-                            sr,
+                            sample_rate,
                             Arc::clone(&audio_shared),
                             Arc::clone(&monitor_enabled),
                         )
@@ -838,7 +854,7 @@ fn run_mic_loop(
 
         for (channel, samples) in drain_target_chunks(&targets) {
             let frame = MicSampleFrame {
-                sample_rate: sr,
+                sample_rate,
                 samples,
             };
             if let Err(e) = channel.send(frame) {

@@ -209,11 +209,9 @@ pub fn remove_library_source(id: &str) -> Result<AppConfig, String> {
 }
 
 pub fn startup() -> Result<(), String> {
-    cleanup_temporary_backgrounds();
     init_library().map_err(|e| e.to_string())?;
 
     AnalysisQueue::clear();
-    cleanup_unreferenced_online_songs(&std::collections::HashSet::new());
 
     let config = AppConfig::load();
     if let Err(e) = library_db::backfill_source_ids(&config.library_sources) {
@@ -226,15 +224,20 @@ pub fn startup() -> Result<(), String> {
         tracing::warn!("Failed to migrate legacy Jellyfin paths: {e}");
     }
 
-    if let Err(e) = refresh_analyzer_scripts_if_ready() {
-        tracing::warn!("Failed to refresh analyzer scripts: {e}");
-    }
-
     if config.auto_analyze() {
         let _ = enqueue(SongTarget::Filter {
             filters: Box::new(LibraryMenuFilters::default()),
         });
     }
+
+    // Non-blocking startup housekeeping so window creation is never stalled.
+    std::thread::spawn(|| {
+        cleanup_temporary_backgrounds();
+        cleanup_unreferenced_online_songs(&std::collections::HashSet::new());
+        if let Err(e) = refresh_analyzer_scripts_if_ready() {
+            tracing::warn!("Failed to refresh analyzer scripts: {e}");
+        }
+    });
 
     Ok(())
 }

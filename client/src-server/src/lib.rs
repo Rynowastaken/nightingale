@@ -28,8 +28,10 @@ use axum::{
 /// The desktop adapter does not mount this router — it only mounts the remote
 /// (LAN) surface built in [`remote_router`], so no phone can reach `/api/cmd`
 /// for commands the queue page does not need.
+const MULTIPART_OVERHEAD_BYTES: usize = 64 * 1024;
+
 pub fn router(state: AppState) -> Router {
-    let body_limit = app_core::MAX_BACKGROUND_UPLOAD_BYTES as usize + 64 * 1024;
+    let body_limit = app_core::MAX_BACKGROUND_UPLOAD_BYTES as usize + MULTIPART_OVERHEAD_BYTES;
 
     Router::new()
         .route("/api/bootstrap", get(bootstrap::handle))
@@ -53,7 +55,7 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/online-auth/cookies/upload",
             post(online_auth::handle_cookie_upload).layer(DefaultBodyLimit::max(
-                app_core::online_auth::MAX_COOKIE_FILE_BYTES + 64 * 1024,
+                app_core::online_auth::MAX_COOKIE_FILE_BYTES + MULTIPART_OVERHEAD_BYTES,
             )),
         )
         .route("/q", get(static_files::handle))
@@ -88,7 +90,7 @@ pub fn remote_router(state: AppState) -> Router {
         .route(
             "/api/remote-backgrounds/upload",
             post(backgrounds::handle_remote_upload).layer(DefaultBodyLimit::max(
-                app_core::MAX_BACKGROUND_UPLOAD_BYTES as usize + 64 * 1024,
+                app_core::MAX_BACKGROUND_UPLOAD_BYTES as usize + MULTIPART_OVERHEAD_BYTES,
             )),
         )
         .route("/api/asset", get(media::handle_remote_asset))

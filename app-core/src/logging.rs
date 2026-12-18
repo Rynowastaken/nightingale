@@ -18,6 +18,7 @@ use std::{
 pub const ACTIVE_LOG_FILENAME: &str = "nightingale.log";
 pub const DEFAULT_MAX_LOG_FILES: usize = 10;
 pub const DEFAULT_MAX_LOG_TOTAL_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB
+const MAX_FALLBACK_LOG_ATTEMPTS: u32 = 1000;
 
 #[derive(Debug, Clone, Copy)]
 pub struct LogRotationPolicy {
@@ -39,23 +40,27 @@ impl Default for LogRotationPolicy {
 #[derive(Clone)]
 pub struct RotatingLogWriter {
     file: Arc<Mutex<File>>,
-    path: PathBuf,
+    path: Arc<PathBuf>,
 }
 
 impl RotatingLogWriter {
     pub fn path(&self) -> &Path {
-        &self.path
+        self.path.as_path()
     }
 }
 
 impl Write for RotatingLogWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let cleaned = strip_ansi_bytes(buf);
         let mut file = self
             .file
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        file.write_all(&cleaned)?;
+        if !buf.contains(&0x1b) {
+            file.write_all(buf)?;
+        } else {
+            let cleaned = strip_ansi_bytes(buf);
+            file.write_all(&cleaned)?;
+        }
         Ok(buf.len())
     }
 
@@ -142,7 +147,7 @@ pub fn open_rotating_log_file_with_policy(
             // Same-instant race or locked active path: allocate a unique file.
             let fallback_stamp = format_utc_timestamp(now);
             let mut opened = None;
-            for attempt in 0..1000u32 {
+            for attempt in 0..MAX_FALLBACK_LOG_ATTEMPTS {
                 let candidate = if attempt == 0 {
                     unique_archive_path(log_dir, &fallback_stamp)
                 } else {
@@ -169,7 +174,7 @@ pub fn open_rotating_log_file_with_policy(
 
     Some(RotatingLogWriter {
         file: Arc::new(Mutex::new(file)),
-        path: target_path,
+        path: Arc::new(target_path),
     })
 }
 
