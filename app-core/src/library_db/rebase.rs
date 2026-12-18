@@ -7,6 +7,7 @@ use diesel::prelude::*;
 use crate::error::NightingaleError;
 
 use super::connection::database_url;
+use super::migrations::configure;
 use super::schema::songs;
 
 fn maybe_rebase_string_path(path: &str, old_root: &Path, new_root: &Path) -> Option<String> {
@@ -27,6 +28,8 @@ fn rebase_song_album_art_paths_in_db(
         .map_err(|error| format!("failed resolving songs db path {db_path:?}: {error}"))?;
     let mut conn = SqliteConnection::establish(&database_url)
         .map_err(|error| format!("failed opening songs db {db_path:?}: {error}"))?;
+    configure(&mut conn)
+        .map_err(|error| format!("failed configuring songs db {db_path:?}: {error}"))?;
 
     conn.transaction::<_, NightingaleError, _>(|conn| {
         let rows = songs::table

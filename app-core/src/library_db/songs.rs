@@ -8,7 +8,7 @@ use diesel::sqlite::SqliteConnection;
 
 use crate::config::LibrarySourceEntry;
 use crate::error::NightingaleError;
-use crate::song::{Song, TranscriptSource};
+use crate::song::{Song, SongOrigin, TranscriptSource};
 
 use super::connection::{with_conn, with_conn_mut};
 use super::scan_generation_is_current;
@@ -17,7 +17,7 @@ use super::sql_functions::NoCase;
 
 #[derive(Insertable)]
 #[diesel(table_name = songs)]
-struct NewSongRow {
+pub(super) struct NewSongRow {
     path: String,
     file_hash: String,
     source_id: Option<String>,
@@ -31,11 +31,65 @@ struct NewSongRow {
     language: Option<String>,
     transcript_source: Option<String>,
     is_video: bool,
+    origin_kind: String,
+    origin_item_id: Option<String>,
+    online_platform: Option<String>,
+    online_video_id: Option<String>,
+    online_page: Option<i64>,
+    is_temporary: bool,
+    custom_background_id: Option<String>,
+    has_usdx: bool,
     payload: String,
 }
 
+fn origin_columns(
+    origin: &SongOrigin,
+) -> (
+    &'static str,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    bool,
+) {
+    match origin {
+        SongOrigin::LocalFile => ("local_file", None, None, None, None, false),
+        SongOrigin::Jellyfin { item_id, .. } => {
+            ("jellyfin", Some(item_id.clone()), None, None, None, false)
+        }
+        SongOrigin::Navidrome { item_id, .. } => {
+            ("navidrome", Some(item_id.clone()), None, None, None, false)
+        }
+        SongOrigin::Plex { item_id, .. } => {
+            ("plex", Some(item_id.clone()), None, None, None, false)
+        }
+        SongOrigin::OnlineVideo {
+            platform,
+            video_id,
+            page,
+            temporary,
+            ..
+        } => (
+            "online_video",
+            None,
+            Some(platform.as_str().to_string()),
+            Some(video_id.clone()),
+            page.map(i64::from),
+            *temporary,
+        ),
+    }
+}
+
 impl NewSongRow {
-    fn from_song(song: &Song) -> Result<Self, NightingaleError> {
+    pub(super) fn from_song(song: &Song) -> Result<Self, NightingaleError> {
+        let (
+            origin_kind,
+            origin_item_id,
+            online_platform,
+            online_video_id,
+            online_page,
+            is_temporary,
+        ) = origin_columns(&song.origin);
         Ok(Self {
             path: song.path.to_string_lossy().into_owned(),
             file_hash: song.file_hash.clone(),
@@ -53,6 +107,14 @@ impl NewSongRow {
             language: song.language.clone(),
             transcript_source: transcript_source_to_db(song.transcript_source),
             is_video: song.is_video,
+            origin_kind: origin_kind.to_string(),
+            origin_item_id,
+            online_platform,
+            online_video_id,
+            online_page,
+            is_temporary,
+            custom_background_id: song.custom_background_id.clone(),
+            has_usdx: song.usdx.is_some(),
             payload: song_to_payload(song)?,
         })
     }
@@ -78,7 +140,7 @@ fn deserialize_songs(payloads: Vec<String>) -> Result<Vec<Song>, NightingaleErro
         .collect()
 }
 
-fn insert_song_row(conn: &mut SqliteConnection, row: &NewSongRow) -> QueryResult<()> {
+pub(super) fn insert_song_row(conn: &mut SqliteConnection, row: &NewSongRow) -> QueryResult<()> {
     diesel::insert_into(songs::table)
         .values(row)
         .execute(conn)?;
@@ -283,6 +345,14 @@ pub(crate) fn rekey_song(
                     songs::language.eq(&row.language),
                     songs::transcript_source.eq(&row.transcript_source),
                     songs::is_video.eq(row.is_video),
+                    songs::origin_kind.eq(&row.origin_kind),
+                    songs::origin_item_id.eq(&row.origin_item_id),
+                    songs::online_platform.eq(&row.online_platform),
+                    songs::online_video_id.eq(&row.online_video_id),
+                    songs::online_page.eq(row.online_page),
+                    songs::is_temporary.eq(row.is_temporary),
+                    songs::custom_background_id.eq(&row.custom_background_id),
+                    songs::has_usdx.eq(row.has_usdx),
                 ))
                 .execute(conn)?;
             diesel::delete(analysis_queue::table.filter(analysis_queue::file_hash.eq(new_hash)))
@@ -343,6 +413,8 @@ pub(crate) fn update_song_fields(file_hash: &str, song: &Song) -> Result<(), Nig
                         songs::language.eq(&row.language),
                         songs::transcript_source.eq(&row.transcript_source),
                         songs::is_video.eq(row.is_video),
+                        songs::custom_background_id.eq(&row.custom_background_id),
+                        songs::has_usdx.eq(row.has_usdx),
                         songs::payload.eq(&row.payload),
                     ))
                     .execute(conn)?;
@@ -351,6 +423,7 @@ pub(crate) fn update_song_fields(file_hash: &str, song: &Song) -> Result<(), Nig
         })
     })
 }
+
 pub(crate) fn load_all_songs() -> Result<Vec<Song>, NightingaleError> {
     with_conn(|conn| {
         let payloads = songs::table
@@ -361,6 +434,47 @@ pub(crate) fn load_all_songs() -> Result<Vec<Song>, NightingaleError> {
     })
 }
 
+pub(super) fn backfill_source_ids_on_conn(
+    conn: &mut SqliteConnection,
+    sources: &[LibrarySourceEntry],
+) -> Result<usize, NightingaleError> {
+    let mut updated = 0usize;
+    for entry in sources {
+        let kind_count = sources
+            .iter()
+            .filter(|candidate| candidate.source.kind() == entry.source.kind())
+            .count();
+        let count = match &entry.source {
+            crate::config::LibrarySource::Folder { path } => {
+                let mut root = path.to_string_lossy().into_owned();
+                if !root.ends_with(std::path::MAIN_SEPARATOR) {
+                    root.push(std::path::MAIN_SEPARATOR);
+                }
+                diesel::sql_query(
+                    "UPDATE songs SET source_id = ?, payload = json_set(payload, '$.source_id', ?) \
+                     WHERE source_id IS NULL AND instr(path, ?) = 1",
+                )
+                .bind::<diesel::sql_types::Text, _>(&entry.id)
+                .bind::<diesel::sql_types::Text, _>(&entry.id)
+                .bind::<diesel::sql_types::Text, _>(&root)
+                .execute(conn)?
+            }
+            _ if kind_count == 1 => diesel::sql_query(
+                "UPDATE songs SET source_id = ?, payload = json_set(payload, '$.source_id', ?) \
+                 WHERE source_id IS NULL \
+                   AND json_extract(payload, '$.origin.kind') = ?",
+            )
+            .bind::<diesel::sql_types::Text, _>(&entry.id)
+            .bind::<diesel::sql_types::Text, _>(&entry.id)
+            .bind::<diesel::sql_types::Text, _>(entry.source.kind())
+            .execute(conn)?,
+            _ => 0,
+        };
+        updated += count;
+    }
+    Ok(updated)
+}
+
 /// One-time upgrade for rows written before `Song.source_id` existed. Fills
 /// both the indexed column and the JSON payload so filters and source routing
 /// agree. Remote rows can only be attributed when their provider kind is
@@ -368,43 +482,7 @@ pub(crate) fn load_all_songs() -> Result<Vec<Song>, NightingaleError> {
 pub(crate) fn backfill_source_ids(
     sources: &[LibrarySourceEntry],
 ) -> Result<usize, NightingaleError> {
-    let mut updated = 0usize;
-    with_conn_mut(|conn| {
-        for entry in sources {
-            let kind_count = sources
-                .iter()
-                .filter(|candidate| candidate.source.kind() == entry.source.kind())
-                .count();
-            let count = match &entry.source {
-                crate::config::LibrarySource::Folder { path } => {
-                    let mut root = path.to_string_lossy().into_owned();
-                    if !root.ends_with(std::path::MAIN_SEPARATOR) {
-                        root.push(std::path::MAIN_SEPARATOR);
-                    }
-                    diesel::sql_query(
-                        "UPDATE songs SET source_id = ?, payload = json_set(payload, '$.source_id', ?) \
-                         WHERE source_id IS NULL AND instr(path, ?) = 1",
-                    )
-                    .bind::<diesel::sql_types::Text, _>(&entry.id)
-                    .bind::<diesel::sql_types::Text, _>(&entry.id)
-                    .bind::<diesel::sql_types::Text, _>(&root)
-                    .execute(conn)?
-                }
-                _ if kind_count == 1 => diesel::sql_query(
-                    "UPDATE songs SET source_id = ?, payload = json_set(payload, '$.source_id', ?) \
-                     WHERE source_id IS NULL \
-                       AND json_extract_text(payload, '$.origin.kind') = ?",
-                )
-                .bind::<diesel::sql_types::Text, _>(&entry.id)
-                .bind::<diesel::sql_types::Text, _>(&entry.id)
-                .bind::<diesel::sql_types::Text, _>(entry.source.kind())
-                .execute(conn)?,
-                _ => 0,
-            };
-            updated += count;
-        }
-        Ok(updated)
-    })
+    with_conn_mut(|conn| backfill_source_ids_on_conn(conn, sources))
 }
 
 pub(crate) fn upsert_imported_song(song: &Song) -> Result<(), NightingaleError> {
@@ -431,6 +509,14 @@ pub(crate) fn upsert_imported_song(song: &Song) -> Result<(), NightingaleError> 
                         songs::language.eq(&row.language),
                         songs::transcript_source.eq(&row.transcript_source),
                         songs::is_video.eq(row.is_video),
+                        songs::origin_kind.eq(&row.origin_kind),
+                        songs::origin_item_id.eq(&row.origin_item_id),
+                        songs::online_platform.eq(&row.online_platform),
+                        songs::online_video_id.eq(&row.online_video_id),
+                        songs::online_page.eq(row.online_page),
+                        songs::is_temporary.eq(row.is_temporary),
+                        songs::custom_background_id.eq(&row.custom_background_id),
+                        songs::has_usdx.eq(row.has_usdx),
                         songs::payload.eq(&row.payload),
                     ))
                     .execute(conn)?;
@@ -442,86 +528,85 @@ pub(crate) fn upsert_imported_song(song: &Song) -> Result<(), NightingaleError> 
     })
 }
 
+pub(super) fn find_online_video_song_on_conn(
+    conn: &mut SqliteConnection,
+    platform: crate::online_import::OnlineVideoPlatform,
+    video_id: &str,
+    page: Option<u32>,
+) -> Result<Option<Song>, NightingaleError> {
+    let mut query = songs::table
+        .filter(songs::online_platform.eq(platform.as_str()))
+        .filter(songs::online_video_id.eq(video_id))
+        .into_boxed();
+    query = match page {
+        Some(p) => query.filter(songs::online_page.eq(i64::from(p))),
+        None => query.filter(songs::online_page.is_null()),
+    };
+    let payload = query
+        .select(songs::payload)
+        .first::<String>(conn)
+        .optional()?;
+    payload
+        .map(|payload| serde_json::from_str(&payload).map_err(NightingaleError::from))
+        .transpose()
+}
+
 pub(crate) fn find_online_video_song(
     platform: crate::online_import::OnlineVideoPlatform,
     video_id: &str,
     page: Option<u32>,
 ) -> Result<Option<Song>, NightingaleError> {
-    let source_id = match platform {
-        crate::online_import::OnlineVideoPlatform::YouTube => "online-youtube",
-        crate::online_import::OnlineVideoPlatform::Bilibili => "online-bilibili",
-    };
-    with_conn(|conn| {
-        let payloads = songs::table
-            .filter(songs::source_id.eq(source_id))
-            .select(songs::payload)
-            .load::<String>(conn)?;
-        for payload in payloads {
-            let Ok(song) = serde_json::from_str::<Song>(&payload) else {
+    with_conn(|conn| find_online_video_song_on_conn(conn, platform, video_id, page))
+}
+
+pub(super) fn clear_song_background_id_on_conn(
+    conn: &mut SqliteConnection,
+    background_id: &str,
+) -> Result<usize, NightingaleError> {
+    let rows = songs::table
+        .filter(songs::custom_background_id.eq(background_id))
+        .select((songs::id, songs::payload))
+        .load::<(i64, String)>(conn)?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    conn.transaction::<_, NightingaleError, _>(|conn| {
+        let mut cleared = 0usize;
+        for (id, payload) in rows {
+            let Ok(mut song) = serde_json::from_str::<Song>(&payload) else {
                 continue;
             };
-            if let crate::song::SongOrigin::OnlineVideo {
-                platform: song_platform,
-                video_id: ref song_vid,
-                page: song_page,
-                ..
-            } = song.origin
-                && song_platform == platform
-                && song_vid == video_id
-                && song_page == page
-            {
-                return Ok(Some(song));
-            }
+            song.custom_background_id = None;
+            let updated_payload = song_to_payload(&song)?;
+            diesel::update(songs::table.filter(songs::id.eq(id)))
+                .set((
+                    songs::custom_background_id.eq(None::<String>),
+                    songs::payload.eq(&updated_payload),
+                ))
+                .execute(conn)?;
+            cleared += 1;
         }
-        Ok(None)
+        Ok(cleared)
     })
 }
 
 pub(crate) fn clear_song_background_id(background_id: &str) -> Result<usize, NightingaleError> {
-    with_conn_mut(|conn| {
-        let rows = songs::table
-            .select((songs::id, songs::payload))
-            .load::<(i64, String)>(conn)?;
-        conn.transaction::<_, NightingaleError, _>(|conn| {
-            let mut cleared = 0usize;
-            for (id, payload) in rows {
-                let Ok(mut song) = serde_json::from_str::<Song>(&payload) else {
-                    continue;
-                };
-                if song.custom_background_id.as_deref() == Some(background_id) {
-                    song.custom_background_id = None;
-                    let updated_payload = song_to_payload(&song)?;
-                    diesel::update(songs::table.filter(songs::id.eq(id)))
-                        .set(songs::payload.eq(&updated_payload))
-                        .execute(conn)?;
-                    cleared += 1;
-                }
-            }
-            Ok(cleared)
-        })
-    })
+    with_conn_mut(|conn| clear_song_background_id_on_conn(conn, background_id))
 }
 
-/// Read only online rows, leaving every existing non-queue song untouched.
+pub(super) fn load_temporary_online_songs_on_conn(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<Song>, NightingaleError> {
+    let rows = songs::table
+        .filter(songs::is_temporary.eq(true))
+        .select(songs::payload)
+        .load::<String>(conn)?;
+    deserialize_songs(rows)
+}
+
+/// Read only temporary online rows, leaving every existing non-queue song untouched.
 pub(crate) fn load_temporary_online_songs() -> Result<Vec<Song>, NightingaleError> {
-    with_conn(|conn| {
-        let rows = songs::table
-            .filter(songs::source_id.eq_any(["online-youtube", "online-bilibili"]))
-            .select(songs::payload)
-            .load::<String>(conn)?;
-        Ok(deserialize_songs(rows)?
-            .into_iter()
-            .filter(|song| {
-                matches!(
-                    song.origin,
-                    crate::SongOrigin::OnlineVideo {
-                        temporary: true,
-                        ..
-                    }
-                )
-            })
-            .collect())
-    })
+    with_conn(load_temporary_online_songs_on_conn)
 }
 
 /// Update just the origin of the latest row (analysis may be updating other fields).
@@ -533,10 +618,13 @@ pub(crate) fn promote_online_song(song: &Song) -> Result<Song, NightingaleError>
             .select((songs::id, songs::payload))
             .first::<(i64, String)>(conn)?;
         let mut current: Song = serde_json::from_str(&payload)?;
-        if let crate::SongOrigin::OnlineVideo { temporary, .. } = &mut current.origin {
+        if let SongOrigin::OnlineVideo { temporary, .. } = &mut current.origin {
             *temporary = false;
             diesel::update(songs::table.find(id))
-                .set(songs::payload.eq(song_to_payload(&current)?))
+                .set((
+                    songs::is_temporary.eq(false),
+                    songs::payload.eq(song_to_payload(&current)?),
+                ))
                 .execute(conn)?;
         }
         Ok(current)

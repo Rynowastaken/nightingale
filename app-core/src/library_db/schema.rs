@@ -23,6 +23,14 @@ diesel::table! {
         language -> Nullable<Text>,
         transcript_source -> Nullable<Text>,
         is_video -> Bool,
+        origin_kind -> Text,
+        origin_item_id -> Nullable<Text>,
+        online_platform -> Nullable<Text>,
+        online_video_id -> Nullable<Text>,
+        online_page -> Nullable<BigInt>,
+        is_temporary -> Bool,
+        custom_background_id -> Nullable<Text>,
+        has_usdx -> Bool,
         payload -> Text,
     }
 }

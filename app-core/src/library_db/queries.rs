@@ -19,7 +19,7 @@ use super::connection::with_conn;
 use super::migrations::{is_song_migration_in_progress, song_migration_done, song_migration_total};
 use super::schema::{analysis_queue, library_meta, playlist_songs, playlists, songs};
 use super::sql_functions::{
-    CastInteger, CastOpen, NoCase, instr, json_extract_text, normalize_search, search_normalize,
+    CastInteger, CastOpen, NoCase, instr, normalize_search, search_normalize,
 };
 type SongQuery = songs::BoxedQuery<'static, Sqlite>;
 
@@ -36,52 +36,56 @@ enum ExtraFilter {
     Refreshable,
 }
 
-pub(crate) fn load_meta_sql() -> Result<SongsMeta, NightingaleError> {
-    with_conn(|conn| {
-        let (folder, scan_count, scan_source_id) = library_meta::table
-            .find(1_i64)
-            .select((
-                library_meta::folder,
-                library_meta::scan_count,
-                library_meta::scan_source_id,
-            ))
-            .first::<(String, i64, Option<String>)>(conn)?;
-        let processed = match scan_source_id.as_deref() {
-            Some(source_id) => songs::table
-                .filter(songs::source_id.eq(source_id))
-                .count()
-                .get_result::<i64>(conn)?,
-            None => songs::table.count().get_result::<i64>(conn)?,
-        };
-        let songs_count = songs::table
-            .filter(songs::is_video.eq(false))
-            .count()
-            .get_result::<i64>(conn)?;
-        let videos_count = songs::table
-            .filter(songs::is_video.eq(true))
-            .count()
-            .get_result::<i64>(conn)?;
-        let analyzed_count = songs::table
-            .filter(songs::is_analyzed.eq(true))
-            .count()
-            .get_result::<i64>(conn)?;
-        Ok(SongsMeta {
-            count: if is_song_migration_in_progress() {
-                song_migration_total()
-            } else {
-                scan_count as usize
-            },
-            folder,
-            processed_count: if is_song_migration_in_progress() {
-                song_migration_done()
-            } else {
-                processed as usize
-            },
-            songs_count: songs_count as usize,
-            videos_count: videos_count as usize,
-            analyzed_count: analyzed_count as usize,
-        })
+#[derive(QueryableByName)]
+struct MetaCountsRow {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    processed: i64,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    songs_count: i64,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    videos_count: i64,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    analyzed_count: i64,
+}
+
+pub(super) fn load_meta_on_conn(
+    conn: &mut SqliteConnection,
+) -> Result<SongsMeta, NightingaleError> {
+    let (folder, scan_count, scan_source_id) = library_meta::table
+        .find(1_i64)
+        .select((
+            library_meta::folder,
+            library_meta::scan_count,
+            library_meta::scan_source_id,
+        ))
+        .first::<(String, i64, Option<String>)>(conn)?;
+
+    let counts = diesel::sql_query(
+        "SELECT             COALESCE(SUM(CASE WHEN ?1 IS NULL OR source_id = ?1 THEN 1 ELSE 0 END), 0) AS processed,             COALESCE(SUM(CASE WHEN is_video = 0 THEN 1 ELSE 0 END), 0) AS songs_count,             COALESCE(SUM(CASE WHEN is_video = 1 THEN 1 ELSE 0 END), 0) AS videos_count,             COALESCE(SUM(CASE WHEN is_analyzed = 1 THEN 1 ELSE 0 END), 0) AS analyzed_count          FROM songs",
+    )
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>, _>(scan_source_id.as_deref())
+    .get_result::<MetaCountsRow>(conn)?;
+
+    Ok(SongsMeta {
+        count: if is_song_migration_in_progress() {
+            song_migration_total()
+        } else {
+            scan_count as usize
+        },
+        folder,
+        processed_count: if is_song_migration_in_progress() {
+            song_migration_done()
+        } else {
+            counts.processed as usize
+        },
+        songs_count: counts.songs_count as usize,
+        videos_count: counts.videos_count as usize,
+        analyzed_count: counts.analyzed_count as usize,
     })
+}
+
+pub(crate) fn load_meta_sql() -> Result<SongsMeta, NightingaleError> {
+    with_conn(load_meta_on_conn)
 }
 
 fn escape_like_pattern(input: &str) -> String {
@@ -238,7 +242,7 @@ fn filtered_songs(
         ExtraFilter::Reconciliable => {
             query = query
                 .filter(songs::is_analyzed.eq(false))
-                .filter(json_extract_text(songs::payload, "$.usdx").is_null())
+                .filter(songs::has_usdx.eq(false))
                 .filter(diesel::dsl::not(analysis_exists!(["queued", "analyzing"])));
         }
         ExtraFilter::AnalysisBusy => {
@@ -254,9 +258,7 @@ fn filtered_songs(
                 .filter(songs::is_analyzed.eq(true))
                 .filter(songs::transcript_source.ne("usdx"));
         }
-        ExtraFilter::Refreshable => {
-            query = query.filter(json_extract_text(songs::payload, "$.usdx").is_null())
-        }
+        ExtraFilter::Refreshable => query = query.filter(songs::has_usdx.eq(false)),
     }
 
     query
