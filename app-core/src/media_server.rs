@@ -152,22 +152,11 @@ fn with_cors<R: Read>(response: Response<R>) -> Response<R> {
 fn strip_session_prefix<'a>(url: &'a str, session: &str) -> Option<&'a str> {
     let prefix = url.strip_prefix("/s/")?;
     let (token, _) = prefix.split_once('/')?;
-    if constant_time_eq(token.as_bytes(), session.as_bytes()) {
+    if crate::secret::constant_time_eq(token.as_bytes(), session.as_bytes()) {
         Some(&prefix[token.len()..])
     } else {
         None
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 // ─── Local files ─────────────────────────────────────────────────────
@@ -495,14 +484,14 @@ fn mime_for_path(path: &Path) -> &'static str {
 /// Outcome of a `Range` header. A malformed or multi-part header is ignored
 /// (serving the full body is legal per RFC 9110); a valid range that starts
 /// past the end must answer `416`.
-#[derive(Clone, Copy)]
-enum ByteRange {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByteRange {
     Full,
     Partial { start: u64, end: u64 },
     Unsatisfiable,
 }
 
-fn parse_range(range_header: &str, file_len: u64) -> ByteRange {
+pub fn parse_range(range_header: &str, file_len: u64) -> ByteRange {
     if file_len == 0 {
         return ByteRange::Full;
     }
@@ -510,9 +499,12 @@ fn parse_range(range_header: &str, file_len: u64) -> ByteRange {
     let Some(spec) = range_header.strip_prefix("bytes=") else {
         return ByteRange::Full;
     };
-    let mut parts = spec.splitn(2, '-');
-    let start_str = parts.next().unwrap_or("");
-    let end_str = parts.next().unwrap_or("");
+    if spec.contains(',') {
+        return ByteRange::Full;
+    }
+    let Some((start_str, end_str)) = spec.split_once('-') else {
+        return ByteRange::Full;
+    };
     let last = file_len - 1;
 
     if start_str.is_empty() {
@@ -536,7 +528,8 @@ fn parse_range(range_header: &str, file_len: u64) -> ByteRange {
         last
     } else {
         match end_str.parse::<u64>() {
-            Ok(end) => end.min(last),
+            Ok(raw_end) if raw_end < start => return ByteRange::Full,
+            Ok(raw_end) => raw_end.min(last),
             Err(_) => return ByteRange::Full,
         }
     };
@@ -684,4 +677,44 @@ fn unauthorized() -> Response<std::io::Cursor<Vec<u8>>> {
 
 fn server_error(stage: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     Response::from_string(format!("server error: {stage}")).with_status_code(StatusCode(500))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_range_handles_valid_and_edge_cases() {
+        assert_eq!(
+            parse_range("bytes=0-9", 100),
+            ByteRange::Partial { start: 0, end: 9 }
+        );
+        assert_eq!(
+            parse_range("bytes=50-999", 100),
+            ByteRange::Partial { start: 50, end: 99 }
+        );
+        assert_eq!(
+            parse_range("bytes=25-", 100),
+            ByteRange::Partial { start: 25, end: 99 }
+        );
+        assert_eq!(
+            parse_range("bytes=-10", 100),
+            ByteRange::Partial { start: 90, end: 99 }
+        );
+        assert_eq!(
+            parse_range("bytes=-500", 100),
+            ByteRange::Partial { start: 0, end: 99 }
+        );
+        assert_eq!(parse_range("bytes=-0", 100), ByteRange::Unsatisfiable);
+        assert_eq!(parse_range("bytes=100-", 100), ByteRange::Unsatisfiable);
+        assert_eq!(parse_range("bytes=100-150", 100), ByteRange::Unsatisfiable);
+        // Reversed range (end < start) must not underflow; treated as malformed -> Full.
+        assert_eq!(parse_range("bytes=50-10", 100), ByteRange::Full);
+        // Missing dash is malformed -> Full (not start..=last).
+        assert_eq!(parse_range("bytes=50", 100), ByteRange::Full);
+        // Multi-part, non-bytes, and empty file -> Full.
+        assert_eq!(parse_range("bytes=0-1, 2-3", 100), ByteRange::Full);
+        assert_eq!(parse_range("items=0-10", 100), ByteRange::Full);
+        assert_eq!(parse_range("bytes=0-10", 0), ByteRange::Full);
+    }
 }

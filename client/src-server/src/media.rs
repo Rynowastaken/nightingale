@@ -1,3 +1,4 @@
+use app_core::media_server::{parse_range, ByteRange};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 
@@ -269,56 +270,6 @@ async fn serve_nge(hash: &str, entry: &str, headers: HeaderMap) -> Response<Body
         }
     }
     annotate_audio(response)
-}
-
-/// Outcome of a `Range` header. A malformed or multi-part header is ignored
-/// (the full body is legal per RFC 9110); a syntactically valid range that
-/// starts past the end must answer `416`.
-#[derive(Clone, Copy)]
-enum ByteRange {
-    Full,
-    Partial { start: u64, end: u64 },
-    Unsatisfiable,
-}
-
-fn parse_range(value: &str, length: u64) -> ByteRange {
-    if length == 0 {
-        return ByteRange::Full;
-    }
-    let Some(spec) = value.strip_prefix("bytes=") else {
-        return ByteRange::Full;
-    };
-    let Some((start, end)) = spec.split_once('-') else {
-        return ByteRange::Full;
-    };
-    let last = length - 1;
-
-    if start.is_empty() {
-        return match end.parse::<u64>() {
-            Ok(0) => ByteRange::Unsatisfiable,
-            Ok(suffix) => ByteRange::Partial {
-                start: length.saturating_sub(suffix),
-                end: last,
-            },
-            Err(_) => ByteRange::Full,
-        };
-    }
-
-    let Ok(start) = start.parse::<u64>() else {
-        return ByteRange::Full;
-    };
-    if start > last {
-        return ByteRange::Unsatisfiable;
-    }
-    let end = if end.is_empty() {
-        last
-    } else {
-        match end.parse::<u64>() {
-            Ok(end) => end.min(last),
-            Err(_) => return ByteRange::Full,
-        }
-    };
-    ByteRange::Partial { start, end }
 }
 
 fn unsatisfiable(length: u64) -> Response<Body> {

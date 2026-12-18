@@ -8,7 +8,6 @@ use app_core::{RemoteControl, RemoteInfo};
 use axum::http::HeaderMap;
 
 use crate::events::EventBus;
-use crate::jukebox::JukeboxStore;
 
 /// Resolves the final listener [`SocketAddr`] from `--bind` (`NIGHTINGALE_BIND`)
 /// plus optional `--host` (`NIGHTINGALE_HOST`) and `--port` (`NIGHTINGALE_PORT`)
@@ -61,7 +60,6 @@ impl RemoteAddress {
 pub struct AppState {
     pub commands: CommandState,
     pub events: Arc<EventBus>,
-    pub(crate) jukebox: Arc<JukeboxStore>,
     pub(crate) auth: Arc<crate::remote::AuthStore>,
     remote: Arc<RwLock<RemoteControl>>,
     address: RemoteAddress,
@@ -84,7 +82,6 @@ impl AppState {
         Self {
             commands,
             events,
-            jukebox: Arc::new(JukeboxStore::new()),
             auth: Arc::new(crate::remote::AuthStore::new()),
             remote: Arc::new(RwLock::new(remote)),
             address,

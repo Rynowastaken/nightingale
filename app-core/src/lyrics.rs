@@ -983,6 +983,95 @@ fn push_unique_candidate(results: &mut Vec<LrclibCandidate>, candidate: LrclibCa
     }
 }
 
+fn netease_hit_to_stub(hit: &crate::lyrics_netease::NetEaseSongHit) -> LrclibCandidate {
+    LrclibCandidate {
+        provider: "netease".to_string(),
+        external_id: Some(hit.id.to_string()),
+        track_name: hit.track_name.clone(),
+        artist_name: hit.artist_name.clone(),
+        album_name: hit.album_name.clone(),
+        duration_secs: hit.duration_secs,
+        lines: Vec::new(),
+        synced_lyrics: None,
+        plain_lyrics: None,
+    }
+}
+
+/// Rank NetEase search hits with `LrclibHints` acceptability & scoring, trying
+/// up to the top 3 acceptable hits so an instrumental (`nolyric: true`) or
+/// mis-ranked top hit cleanly falls back to the next valid match. Parses YRC
+/// only once when present.
+fn fetch_best_netease_candidate_with<S, F>(
+    hints: &LrclibHints,
+    query: &str,
+    search_fn: S,
+    mut fetch_fn: F,
+) -> Result<Option<LrclibCandidate>, crate::lyrics_netease::NetEaseError>
+where
+    S: FnOnce(
+        &str,
+    ) -> Result<
+        Vec<crate::lyrics_netease::NetEaseSongHit>,
+        crate::lyrics_netease::NetEaseError,
+    >,
+    F: FnMut(
+        u64,
+    ) -> Result<
+        crate::lyrics_netease::NetEaseLyricResult,
+        crate::lyrics_netease::NetEaseError,
+    >,
+{
+    let hits = search_fn(query)?;
+    let mut ranked: Vec<(i64, crate::lyrics_netease::NetEaseSongHit)> = hits
+        .into_iter()
+        .filter_map(|hit| {
+            let stub = netease_hit_to_stub(&hit);
+            hints.acceptable(&stub).then(|| (hints.score(&stub), hit))
+        })
+        .collect();
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+
+    for (_, hit) in ranked.into_iter().take(3) {
+        let lyric = match fetch_fn(hit.id) {
+            Ok(lyric) => lyric,
+            Err(crate::lyrics_netease::NetEaseError::NoLyrics) => continue,
+            Err(err) => return Err(err),
+        };
+        let (synced, plain_lines) = if let Some(lrc_text) = lyric.synced_lrc {
+            let lines = lrc::parse_lrc(&lrc_text)
+                .ok()
+                .map(|p| p.segments.into_iter().map(|s| s.text).collect())
+                .unwrap_or_default();
+            (Some(lrc_text), lines)
+        } else if let Some(raw_yrc) = lyric.yrc_lyrics.as_deref() {
+            if let Ok(parsed) = crate::yrc::parse_yrc(raw_yrc) {
+                let lines = parsed.segments.iter().map(|s| s.text.clone()).collect();
+                let synced_lrc = crate::yrc::yrc_to_lrc(&parsed);
+                (Some(synced_lrc), lines)
+            } else {
+                (None, Vec::new())
+            }
+        } else {
+            (None, Vec::new())
+        };
+        let cleaned_lines = lrc::clean_lrc_credits(plain_lines);
+        if !cleaned_lines.is_empty() || synced.is_some() {
+            return Ok(Some(LrclibCandidate {
+                provider: "netease".to_string(),
+                external_id: Some(hit.id.to_string()),
+                track_name: hit.track_name,
+                artist_name: hit.artist_name,
+                album_name: hit.album_name,
+                duration_secs: hit.duration_secs,
+                lines: cleaned_lines,
+                synced_lyrics: synced,
+                plain_lyrics: None,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
     let hints = LrclibHints::from_song(song);
     if hints.titles.is_empty() {
@@ -1101,41 +1190,20 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
         } else {
             let simp_title = to_simplified_chinese(primary_title);
             let simp_artist = to_simplified_chinese(primary_artist);
-            match crate::lyrics_netease::search_and_fetch_best_netease(
-                &simp_title,
-                &simp_artist,
-                song.duration_secs,
-                hints.song_requests_cover(),
+            let query = if simp_artist.trim().is_empty() {
+                simp_title.trim().to_string()
+            } else {
+                format!("{} {}", simp_title.trim(), simp_artist.trim())
+            };
+            match fetch_best_netease_candidate_with(
+                &hints,
+                &query,
+                crate::lyrics_netease::search_netease,
+                crate::lyrics_netease::fetch_netease_lyric,
             ) {
-                Ok(Some((hit, lyric))) => {
-                    let synced = lyric.synced_lrc.or_else(|| {
-                        lyric.yrc_lyrics.as_deref().and_then(|raw| {
-                            crate::yrc::parse_yrc(raw)
-                                .ok()
-                                .map(|parsed| crate::yrc::yrc_to_lrc(&parsed))
-                        })
-                    });
-                    let plain_lines: Vec<String> = synced
-                        .as_deref()
-                        .and_then(|lrc| lrc::parse_lrc(lrc).ok())
-                        .map(|p| p.segments.into_iter().map(|s| s.text).collect())
-                        .unwrap_or_default();
-                    let cleaned_lines = lrc::clean_lrc_credits(plain_lines);
-                    if !cleaned_lines.is_empty() || synced.is_some() {
-                        let cand = LrclibCandidate {
-                            provider: "netease".to_string(),
-                            external_id: Some(hit.id.to_string()),
-                            track_name: hit.track_name,
-                            artist_name: hit.artist_name,
-                            album_name: hit.album_name,
-                            duration_secs: hit.duration_secs,
-                            lines: cleaned_lines,
-                            synced_lyrics: synced,
-                            plain_lyrics: None,
-                        };
-                        cache_candidate_positive(&provider_cache, &netease_cache_key, &cand);
-                        push_unique_candidate(&mut results, cand);
-                    }
+                Ok(Some(cand)) => {
+                    cache_candidate_positive(&provider_cache, &netease_cache_key, &cand);
+                    push_unique_candidate(&mut results, cand);
                 }
                 Ok(None) => {
                     info!("[netease] No matching lyrics found (not cached)");
@@ -1372,6 +1440,21 @@ fn write_transcript_json(
 /// true, a stems-only analysis pass is queued (guide vocals + karaoke
 /// instrumental); otherwise the song plays over its original mix and the guide
 /// control is hidden on playback.
+fn reset_and_write_lrc_transcript(
+    cache: &CacheDir,
+    file_hash: &str,
+    parsed: &ParsedLrc,
+    language: Option<&str>,
+    key: Option<&str>,
+    no_stems: bool,
+) -> Result<(), String> {
+    cache.delete_transcript_variants(file_hash);
+    let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
+    let value = build_lrc_transcript(parsed, language, key, 1.0, no_stems);
+    write_transcript_json(cache, file_hash, &value)
+        .map_err(|e| format!("Failed to write transcript: {e}"))
+}
+
 pub fn provide_lrc(file_hash: &str, lrc_text: &str, separate_stems: bool) -> Result<(), String> {
     if is_usdx_song(file_hash) {
         return Err("Cannot provide lyrics for USDX songs".to_string());
@@ -1384,23 +1467,22 @@ pub fn provide_lrc(file_hash: &str, lrc_text: &str, separate_stems: bool) -> Res
     };
 
     let cache = CacheDir::new();
-    cache.delete_transcript_variants(file_hash);
-    let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
-
     let language = song.language.clone();
+    reset_and_write_lrc_transcript(
+        &cache,
+        file_hash,
+        &parsed,
+        language.as_deref(),
+        None,
+        !separate_stems,
+    )?;
 
     if separate_stems {
-        let value = build_lrc_transcript(&parsed, language.as_deref(), None, 1.0, false);
-        write_transcript_json(&cache, file_hash, &value)
-            .map_err(|e| format!("Failed to write transcript: {e}"))?;
         // Stays not-analyzed until stem separation finishes.
         update_song_analyzed(file_hash, false, language, None, None, None);
         mark_stems_only(file_hash);
         enqueue_one(file_hash);
     } else {
-        let value = build_lrc_transcript(&parsed, language.as_deref(), None, 1.0, true);
-        write_transcript_json(&cache, file_hash, &value)
-            .map_err(|e| format!("Failed to write transcript: {e}"))?;
         // Playing over the original mix needs no separation. Prepare everything
         // synchronously (materialize audio, detect the key) and only then mark
         // the song ready — no status-queue pass, and no transient window where
@@ -1432,18 +1514,14 @@ pub fn apply_timed_lyrics(file_hash: &str, lrc_text: &str) -> Result<(), String>
 
     // Timing changed: drop any tempo-shifted transcript variants and the plain
     // lyrics sidecar, and reset the song back to its base key/tempo.
-    cache.delete_transcript_variants(file_hash);
-    let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
-
-    let value = build_lrc_transcript(
+    reset_and_write_lrc_transcript(
+        &cache,
+        file_hash,
         &parsed,
         song.language.as_deref(),
         key.as_deref(),
-        1.0,
         no_stems,
-    );
-    write_transcript_json(&cache, file_hash, &value)
-        .map_err(|e| format!("Failed to write transcript: {e}"))?;
+    )?;
 
     let mut updated = song;
     updated.is_analyzed = true;
@@ -1702,5 +1780,74 @@ mod lrclib_search_tests {
         assert_eq!(restored.track_name, "Test");
         assert_eq!(restored.lines, vec!["Test text"]);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn netease_ranks_by_hints_and_falls_back_to_second_hit() {
+        use crate::lyrics_netease::{NetEaseError, NetEaseLyricResult, NetEaseSongHit};
+
+        let hints = LrclibHints::new("晴天", "周杰倫", "葉惠美", 269.0, false);
+        let hits = vec![
+            // Hit #1: wrong artist and far duration -> rejected/outranked.
+            NetEaseSongHit {
+                id: 1001,
+                track_name: "晴天".to_string(),
+                artist_name: "某翻唱".to_string(),
+                album_name: String::new(),
+                duration_secs: 268.0,
+            },
+            // Hit #2: right artist, but instrumental (`nolyric: true`).
+            NetEaseSongHit {
+                id: 1002,
+                track_name: "晴天".to_string(),
+                artist_name: "周杰伦".to_string(),
+                album_name: "叶惠美".to_string(),
+                duration_secs: 269.0,
+            },
+            // Hit #3: right artist with YRC lyrics -> must be selected cleanly.
+            NetEaseSongHit {
+                id: 1003,
+                track_name: "晴天".to_string(),
+                artist_name: "周杰伦".to_string(),
+                album_name: "叶惠美".to_string(),
+                duration_secs: 268.5,
+            },
+        ];
+
+        let mut fetched_ids = Vec::new();
+        let res = fetch_best_netease_candidate_with(
+            &hints,
+            "晴天 周杰伦",
+            |_| Ok(hits.clone()),
+            |id| {
+                fetched_ids.push(id);
+                if id == 1002 {
+                    Err(NetEaseError::NoLyrics)
+                } else if id == 1003 {
+                    Ok(NetEaseLyricResult {
+                        synced_lrc: None,
+                        yrc_lyrics: Some(
+                            "[28500,3000](28500,1000,0)故事(29500,2000,0)的小黄花".to_string(),
+                        ),
+                    })
+                } else {
+                    Err(NetEaseError::NoLyrics)
+                }
+            },
+        );
+        assert!(res.is_ok());
+        let cand = res.ok().flatten();
+        assert!(cand.is_some());
+        if let Some(c) = cand {
+            assert_eq!(c.external_id.as_deref(), Some("1003"));
+            assert_eq!(c.lines, vec!["故事的小黄花"]);
+            assert!(
+                c.synced_lyrics
+                    .as_deref()
+                    .is_some_and(|s| s.contains("故事"))
+            );
+        }
+        // Hit #2 (highest score, exact duration) tried first, then fell back to #3.
+        assert_eq!(fetched_ids, vec![1002, 1003]);
     }
 }

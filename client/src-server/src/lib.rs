@@ -3,13 +3,13 @@ mod bootstrap;
 mod commands;
 mod cors;
 mod events;
-mod jukebox;
 mod media;
 mod online_auth;
 mod remote;
 mod remote_bg;
 mod state;
 mod static_files;
+mod upload_util;
 mod ws;
 
 pub use events::EventBus;

@@ -76,6 +76,19 @@ pub(crate) fn is_encrypted(value: &str) -> bool {
     value.starts_with(ENVELOPE_PREFIX)
 }
 
+/// Constant-time byte-slice equality check for comparing secrets, tokens, and
+/// passwords without leaking prefix match length via timing.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn derive_key() -> [u8; 32] {
     static CACHED: OnceLock<[u8; 32]> = OnceLock::new();
     *CACHED.get_or_init(|| {

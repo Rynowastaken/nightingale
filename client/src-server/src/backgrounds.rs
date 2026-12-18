@@ -1,17 +1,14 @@
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use app_core::AppConfig;
-use axum::extract::{multipart::Field, Multipart, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{Multipart, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use tokio::io::AsyncWriteExt;
 
 use crate::state::AppState;
+use crate::upload_util::{read_small_text, require_allowed_origin, TemporaryUploadFile};
 
 const MAX_TEXT_FIELD_BYTES: usize = 1024;
-static UPLOAD_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct UploadError(StatusCode, String);
 
@@ -29,68 +26,6 @@ impl IntoResponse for UploadError {
     fn into_response(self) -> Response {
         (self.0, self.1).into_response()
     }
-}
-
-struct TemporaryUpload {
-    path: PathBuf,
-}
-
-impl TemporaryUpload {
-    fn new() -> Self {
-        Self {
-            path: std::env::temp_dir()
-                .join(format!("nightingale-background-{:032x}.upload", rand_id())),
-        }
-    }
-}
-
-impl Drop for TemporaryUpload {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-fn rand_id() -> u128 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let sequence = u128::from(UPLOAD_COUNTER.fetch_add(1, Ordering::Relaxed));
-    nanos ^ (sequence << 64) ^ u128::from(std::process::id())
-}
-
-fn require_allowed_origin(headers: &HeaderMap) -> Result<(), UploadError> {
-    let origin = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| UploadError::bad_request("upload requires a same-origin request"))?;
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| UploadError::bad_request("upload request is missing Host"))?;
-    if !crate::cors::is_origin_allowed_for_request(origin, Some(host)) {
-        return Err(UploadError::bad_request(
-            "cross-origin background uploads are not allowed",
-        ));
-    }
-    Ok(())
-}
-
-async fn read_small_text(mut field: Field<'_>) -> Result<String, UploadError> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = field
-        .chunk()
-        .await
-        .map_err(|error| UploadError::bad_request(format!("invalid form field: {error}")))?
-    {
-        if bytes.len() + chunk.len() > MAX_TEXT_FIELD_BYTES {
-            return Err(UploadError::bad_request("form field is too long"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    String::from_utf8(bytes).map_err(|_| UploadError::bad_request("form field must be UTF-8"))
 }
 
 pub(crate) async fn handle_upload(
@@ -134,8 +69,9 @@ async fn read_upload(
     headers: HeaderMap,
     mut multipart: Multipart,
     remote: bool,
-) -> Result<(TemporaryUpload, String, String), UploadError> {
-    require_allowed_origin(&headers)?;
+) -> Result<(TemporaryUploadFile, String, String), UploadError> {
+    require_allowed_origin(&headers, "cross-origin background uploads are not allowed")
+        .map_err(UploadError::bad_request)?;
 
     let mut name = None;
     let mut original_name = None;
@@ -147,7 +83,13 @@ async fn read_upload(
         .map_err(|error| UploadError::bad_request(format!("invalid upload: {error}")))?
     {
         match field.name() {
-            Some("name") => name = Some(read_small_text(field).await?),
+            Some("name") => {
+                name = Some(
+                    read_small_text(field, MAX_TEXT_FIELD_BYTES)
+                        .await
+                        .map_err(UploadError::bad_request)?,
+                )
+            }
             Some("file") => {
                 if temporary.is_some() {
                     return Err(UploadError::bad_request("upload must contain one file"));
@@ -164,7 +106,7 @@ async fn read_upload(
                     ));
                 }
                 let file_limit = app_core::custom_background_max_bytes(kind);
-                let upload = TemporaryUpload::new();
+                let upload = TemporaryUploadFile::new("nightingale-background");
                 let mut output = tokio::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)

@@ -1690,37 +1690,12 @@ fn create_background_upload_session_cmd(payload: Value) -> CmdResult {
             ApiError::bad_request("no reachable base URL available for background upload")
         })?;
 
-    let song_file_hash = args
-        .file_hash
-        .map(|hash| hash.trim().to_string())
-        .filter(|hash| !hash.is_empty());
-    let scope = match &song_file_hash {
-        Some(file_hash) => app_core::UploadScope::Song {
-            file_hash: file_hash.clone(),
-        },
-        None => app_core::UploadScope::Library,
-    };
-    let song_title = args
-        .song_title
-        .map(|title| title.trim().to_string())
-        .filter(|title| !title.is_empty());
-
-    let created = app_core::global_upload_token_manager().create_token(
-        scope,
-        song_title,
-        app_core::configured_token_ttl(),
-        app_core::remote_bg_upload::DEFAULT_TOKEN_MAX_USES,
+    let session = app_core::remote_bg_upload::create_upload_session(
+        &base,
+        args.file_hash.as_deref(),
+        args.song_title.as_deref(),
     );
-    let upload_url = format!("{base}/bg-upload?token={}", created.token);
-    let qr_svg = app_core::qr_svg_for_url(&upload_url);
-
-    Ok(json!({
-        "session_id": created.session_id,
-        "upload_url": upload_url,
-        "qr_svg": qr_svg,
-        "expires_at_unix": created.expires_at_unix,
-        "song_file_hash": song_file_hash,
-    }))
+    serde_json::to_value(session).map_err(serde_err)
 }
 
 fn revoke_background_upload_session_cmd(payload: Value) -> CmdResult {

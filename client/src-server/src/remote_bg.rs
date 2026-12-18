@@ -1,16 +1,11 @@
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
-use app_core::{TokenAuthError, UploadScope, UploadTokenSessionInfo, MAX_REMOTE_IMAGE_BYTES};
+use app_core::{
+    CreatedUploadSession, TokenAuthError, UploadScope, UploadTokenSessionInfo,
+    MAX_REMOTE_IMAGE_BYTES,
+};
 use axum::{
-    extract::{
-        multipart::Field, DefaultBodyLimit, FromRequest, Multipart, Path as AxumPath, Query,
-        Request, State,
-    },
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Path as AxumPath, Query, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,11 +16,11 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
 use crate::state::AppState;
+use crate::upload_util::{read_small_text, TemporaryUploadFile};
 
 const MAX_TEXT_FIELD_BYTES: usize = 512;
 const UPLOAD_BODY_OVERHEAD_BYTES: usize = 64 * 1024;
 const UPLOAD_TOKEN_HEADER: &str = "x-upload-token";
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const UPLOAD_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'";
 const IMAGE_CSP: &str = "default-src 'none'; sandbox";
@@ -96,46 +91,6 @@ impl IntoResponse for RemoteBgError {
     }
 }
 
-struct TemporaryUploadFile {
-    path: PathBuf,
-}
-
-impl TemporaryUploadFile {
-    fn new() -> Self {
-        Self {
-            path: std::env::temp_dir()
-                .join(format!("nightingale-rbg-{:032x}.upload", csprng_u128())),
-        }
-    }
-}
-
-impl Drop for TemporaryUploadFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-fn csprng_u128() -> u128 {
-    let mut bytes = [0u8; 16];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-        if file.read_exact(&mut bytes).is_ok() {
-            return u128::from_be_bytes(bytes);
-        }
-    }
-
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let seq = u128::from(TEMP_COUNTER.fetch_add(1, Ordering::Relaxed));
-    let mut h1 = RandomState::new().build_hasher();
-    h1.write_u128(nanos ^ seq);
-    let mut h2 = RandomState::new().build_hasher();
-    h2.write_u32(std::process::id());
-    h2.write_u128(seq.rotate_left(37));
-    ((u128::from(h1.finish()) << 64) | u128::from(h2.finish())) ^ nanos
-}
-
 fn extract_client_ip(headers: &HeaderMap) -> String {
     headers
         .get("x-forwarded-for")
@@ -163,15 +118,6 @@ pub(crate) struct CreateSessionRequest {
     song_title: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct CreateSessionResponse {
-    session_id: String,
-    upload_url: String,
-    qr_svg: Option<String>,
-    expires_at_unix: u64,
-    song_file_hash: Option<String>,
-}
-
 #[derive(Debug, Default, Deserialize)]
 struct SessionQuery {
     #[serde(default)]
@@ -192,7 +138,7 @@ pub(crate) async fn handle_create_session(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Option<Json<CreateSessionRequest>>,
-) -> Result<Json<CreateSessionResponse>, RemoteBgError> {
+) -> Result<Json<CreatedUploadSession>, RemoteBgError> {
     let req = body.map(|Json(payload)| payload).unwrap_or_default();
     let base = state
         .remote_base(&headers)
@@ -201,37 +147,11 @@ pub(crate) async fn handle_create_session(
             RemoteBgError::bad_request("no reachable LAN address available for background upload")
         })?;
 
-    let song_file_hash = req
-        .file_hash
-        .map(|hash| hash.trim().to_string())
-        .filter(|hash| !hash.is_empty());
-    let scope = match &song_file_hash {
-        Some(file_hash) => UploadScope::Song {
-            file_hash: file_hash.clone(),
-        },
-        None => UploadScope::Library,
-    };
-    let song_title = req
-        .song_title
-        .map(|title| title.trim().to_string())
-        .filter(|title| !title.is_empty());
-
-    let created = app_core::global_upload_token_manager().create_token(
-        scope,
-        song_title,
-        app_core::configured_token_ttl(),
-        app_core::remote_bg_upload::DEFAULT_TOKEN_MAX_USES,
-    );
-    let upload_url = format!("{base}/bg-upload?token={}", created.token);
-    let qr_svg = app_core::qr_svg_for_url(&upload_url);
-
-    Ok(Json(CreateSessionResponse {
-        session_id: created.session_id,
-        upload_url,
-        qr_svg,
-        expires_at_unix: created.expires_at_unix,
-        song_file_hash,
-    }))
+    Ok(Json(app_core::remote_bg_upload::create_upload_session(
+        &base,
+        req.file_hash.as_deref(),
+        req.song_title.as_deref(),
+    )))
 }
 
 /// Public routes accessible with only the short-lived scoped upload token.
@@ -287,22 +207,6 @@ async fn handle_session_info(
     Ok(Json(info))
 }
 
-async fn read_small_text(mut field: Field<'_>) -> Result<String, RemoteBgError> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = field
-        .chunk()
-        .await
-        .map_err(|error| RemoteBgError::bad_request(format!("invalid form field: {error}")))?
-    {
-        if bytes.len().saturating_add(chunk.len()) > MAX_TEXT_FIELD_BYTES {
-            return Err(RemoteBgError::bad_request("form field is too long"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    String::from_utf8(bytes)
-        .map_err(|_| RemoteBgError::bad_request("form field must be valid UTF-8"))
-}
-
 fn default_display_name(explicit_name: Option<String>, file_name: Option<&str>) -> String {
     if let Some(name) = explicit_name {
         let trimmed = name.trim();
@@ -354,7 +258,11 @@ async fn handle_upload(
     {
         match field.name() {
             Some("name") => {
-                label = Some(read_small_text(field).await?);
+                label = Some(
+                    read_small_text(field, MAX_TEXT_FIELD_BYTES)
+                        .await
+                        .map_err(RemoteBgError::bad_request)?,
+                );
             }
             Some("file") => {
                 if temporary.is_some() {
@@ -363,7 +271,7 @@ async fn handle_upload(
                     ));
                 }
                 original_name = field.file_name().map(str::to_string);
-                let upload = TemporaryUploadFile::new();
+                let upload = TemporaryUploadFile::new("nightingale-rbg");
                 let mut output = tokio::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)

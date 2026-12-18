@@ -7,7 +7,7 @@
 //! Inline JSON metadata lines (`{"t":0,"c":[...]}`) and credit lines are
 //! skipped cleanly.
 
-use crate::lrc::{LrcSegment, LrcWord, ParsedLrc, is_credit_line};
+use crate::lrc::{LrcSegment, LrcWord, ParsedLrc, is_credit_line, is_netease_json_credit};
 
 fn parse_line_header(line: &str) -> Option<(f64, f64, &str)> {
     let trimmed = line.trim();
@@ -73,7 +73,7 @@ pub(crate) fn parse_yrc(text: &str) -> Result<ParsedLrc, String> {
 
     for raw_line in text.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('{') {
+        if trimmed.is_empty() || is_netease_json_credit(trimmed) {
             continue;
         }
         let Some((seg_start, seg_end, body)) = parse_line_header(trimmed) else {
@@ -84,7 +84,7 @@ pub(crate) fn parse_yrc(text: &str) -> Result<ParsedLrc, String> {
             continue;
         }
         let full_text: String = words.iter().map(|w| w.word.as_str()).collect();
-        if full_text.trim().is_empty() || is_credit_line(&full_text) {
+        if full_text.trim().is_empty() {
             continue;
         }
         segments.push(LrcSegment {
@@ -95,15 +95,30 @@ pub(crate) fn parse_yrc(text: &str) -> Result<ParsedLrc, String> {
         });
     }
 
-    if segments.is_empty() {
-        return Err("No valid YRC timed lines found".to_string());
-    }
-
     segments.sort_by(|a, b| {
         a.start
             .partial_cmp(&b.start)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+
+    // Strip leading and trailing credit lines while preserving interior lyric lines.
+    let mut start_idx = 0;
+    while start_idx < segments.len() && is_credit_line(&segments[start_idx].text) {
+        start_idx += 1;
+    }
+    let mut end_idx = segments.len();
+    while end_idx > start_idx && is_credit_line(&segments[end_idx - 1].text) {
+        end_idx -= 1;
+    }
+    let segments: Vec<LrcSegment> = segments
+        .into_iter()
+        .skip(start_idx)
+        .take(end_idx.saturating_sub(start_idx))
+        .collect();
+
+    if segments.is_empty() {
+        return Err("No valid YRC timed lines found".to_string());
+    }
 
     Ok(ParsedLrc { segments })
 }
@@ -160,5 +175,25 @@ mod tests {
     fn rejects_empty_or_non_yrc_input() {
         assert!(parse_yrc(r#"{"t":0,"c":[]}"#).is_err());
         assert!(parse_yrc("[00:10.00]Standard LRC").is_err());
+    }
+
+    #[test]
+    fn strips_outer_credits_but_preserves_mid_song_lyric_lines() {
+        let sample = r#"{"t":0,"c":[{"tx":"作词: テスト"}]}
+[1000,1000](1000,500,0)作词：(1500,500,0)测试
+[10000,2000](10000,1000,0)First (11000,1000,0)verse
+[20000,2000](20000,1000,0)Producer: (21000,1000,0)turn it up
+[30000,2000](30000,1000,0)Last (31000,1000,0)chorus
+[40000,1000](40000,500,0)混音：(40500,500,0)某某"#;
+
+        let parsed = parse_yrc(sample);
+        assert!(parsed.is_ok());
+        if let Ok(p) = parsed {
+            let texts: Vec<&str> = p.segments.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                vec!["Firstverse", "Producer:turn it up", "Lastchorus"]
+            );
+        }
     }
 }

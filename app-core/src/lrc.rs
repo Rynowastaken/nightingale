@@ -67,6 +67,13 @@ const CREDIT_PREFIXES: &[&str] = &[
     "vocals",
 ];
 
+/// Returns `true` when a raw line is a NetEase inline JSON credit/metadata
+/// object (e.g. `{"t":0,"c":[{"tx":"作词: ..."}]}`).
+pub(crate) fn is_netease_json_credit(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.contains("\"c\"")
+}
+
 /// Returns `true` when a lyric line is a non-sung credit or NetEase JSON
 /// metadata line (e.g. `作词 : 周杰伦`, `{"t":0,"c":[...]}`).
 pub(crate) fn is_credit_line(text: &str) -> bool {
@@ -74,7 +81,7 @@ pub(crate) fn is_credit_line(text: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    if trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.contains("\"c\"") {
+    if is_netease_json_credit(trimmed) {
         return true;
     }
     let lowered = trimmed.to_lowercase();
@@ -101,7 +108,7 @@ pub(crate) fn clean_lrc_text_credits(raw: &str) -> String {
         .lines()
         .filter(|line| {
             let trimmed = line.trim();
-            if trimmed.is_empty() || (trimmed.starts_with('{') && trimmed.ends_with('}')) {
+            if trimmed.is_empty() || is_netease_json_credit(trimmed) {
                 return false;
             }
             let (_, content, _) = split_line(trimmed);
@@ -272,7 +279,7 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
 
     for raw_line in text.lines() {
         let trimmed_raw = raw_line.trim();
-        if trimmed_raw.starts_with('{') && trimmed_raw.ends_with('}') {
+        if is_netease_json_credit(trimmed_raw) {
             // NetEase sometimes embeds JSON credit objects directly in LRC text.
             continue;
         }

@@ -881,6 +881,55 @@ pub fn global_upload_token_manager() -> &'static UploadTokenManager {
     GLOBAL_UPLOAD_TOKEN_MANAGER.get_or_init(UploadTokenManager::new)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CreatedUploadSession {
+    pub session_id: String,
+    pub upload_url: String,
+    pub qr_svg: Option<String>,
+    pub expires_at_unix: u64,
+    pub song_file_hash: Option<String>,
+}
+
+/// Mints a short-lived scoped upload token and QR code for `base_url`.
+pub fn create_upload_session(
+    base_url: &str,
+    file_hash: Option<&str>,
+    song_title: Option<&str>,
+) -> CreatedUploadSession {
+    let base = base_url.trim().trim_end_matches('/');
+    let song_file_hash = file_hash
+        .map(str::trim)
+        .filter(|hash| !hash.is_empty())
+        .map(str::to_owned);
+    let scope = match &song_file_hash {
+        Some(file_hash) => UploadScope::Song {
+            file_hash: file_hash.clone(),
+        },
+        None => UploadScope::Library,
+    };
+    let song_title = song_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned);
+
+    let created = global_upload_token_manager().create_token(
+        scope,
+        song_title,
+        configured_token_ttl(),
+        DEFAULT_TOKEN_MAX_USES,
+    );
+    let upload_url = format!("{base}/bg-upload?token={}", created.token);
+    let qr_svg = crate::qr_svg_for_url(&upload_url);
+
+    CreatedUploadSession {
+        session_id: created.session_id,
+        upload_url,
+        qr_svg,
+        expires_at_unix: created.expires_at_unix,
+        song_file_hash,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

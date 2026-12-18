@@ -87,42 +87,6 @@ fn trip_circuit_breaker() {
     guard.circuit_open_until = Some(Instant::now() + CIRCUIT_BREAKER_COOLDOWN);
 }
 
-/// Search NetEase unauthenticated endpoints and fetch lyrics for the best
-/// matching non-cover candidate within a reasonable duration window.
-pub(crate) fn search_and_fetch_best_netease(
-    title: &str,
-    artist: &str,
-    duration_secs: f64,
-    allow_cover: bool,
-) -> Result<Option<(NetEaseSongHit, NetEaseLyricResult)>, NetEaseError> {
-    let query = if artist.trim().is_empty() {
-        title.trim().to_string()
-    } else {
-        format!("{} {}", title.trim(), artist.trim())
-    };
-    let hits = search_netease(&query)?;
-    let best = hits.into_iter().find(|hit| {
-        if !allow_cover
-            && crate::lyrics::is_cover_version(&hit.track_name, &hit.artist_name, &hit.album_name)
-        {
-            return false;
-        }
-        if duration_secs.is_finite() && duration_secs > 0.0 && hit.duration_secs > 0.0 {
-            (hit.duration_secs - duration_secs).abs() <= 15.0
-        } else {
-            true
-        }
-    });
-    let Some(hit) = best else {
-        return Ok(None);
-    };
-    match fetch_netease_lyric(hit.id) {
-        Ok(lyric) => Ok(Some((hit, lyric))),
-        Err(NetEaseError::NoLyrics) => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
 /// Validate and parse a NetEase `/api/search/get/web` JSON response.
 pub(crate) fn parse_netease_search_response(
     body: &str,

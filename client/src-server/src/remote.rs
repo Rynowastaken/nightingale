@@ -301,15 +301,6 @@ fn same_origin(headers: &HeaderMap) -> bool {
     true
 }
 
-fn constant_time_eq(left: &str, right: &str) -> bool {
-    left.len() == right.len()
-        && left
-            .bytes()
-            .zip(right.bytes())
-            .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
-}
-
 pub(crate) async fn protected_room(
     State(state): State<AppState>,
     mut request: Request,
@@ -323,7 +314,9 @@ pub(crate) async fn protected_room(
     if get && matches!(path, "/q" | "/q/") {
         if let Some(token) = query(request.uri().query(), "t") {
             let expected = state.remote_token();
-            if expected.is_empty() || !constant_time_eq(token, &expected) {
+            if expected.is_empty()
+                || !app_core::constant_time_eq(token.as_bytes(), expected.as_bytes())
+            {
                 return (StatusCode::UNAUTHORIZED, "Invalid room link").into_response();
             }
             let session = state
@@ -452,7 +445,7 @@ pub(crate) async fn login(
         if attempts.len() >= 10 {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         }
-        if !constant_time_eq(&password, &login.password) {
+        if !app_core::constant_time_eq(password.as_bytes(), login.password.as_bytes()) {
             attempts.push(now);
             return StatusCode::UNAUTHORIZED.into_response();
         }

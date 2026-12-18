@@ -1,9 +1,11 @@
 use app_core::online_auth::{PlatformAuthRecord, MAX_COOKIE_FILE_BYTES};
 use app_core::OnlineVideoPlatform;
-use axum::extract::{multipart::Field, Multipart};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::Multipart;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+
+use crate::upload_util::{read_small_text, require_allowed_origin};
 
 const MAX_TEXT_FIELD_BYTES: usize = 128;
 
@@ -25,38 +27,6 @@ impl IntoResponse for CookieUploadError {
     }
 }
 
-fn require_allowed_origin(headers: &HeaderMap) -> Result<(), CookieUploadError> {
-    let origin = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| CookieUploadError::bad_request("upload requires a same-origin request"))?;
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| CookieUploadError::bad_request("upload request is missing Host"))?;
-    if !crate::cors::is_origin_allowed_for_request(origin, Some(host)) {
-        return Err(CookieUploadError::bad_request(
-            "cross-origin cookie uploads are not allowed",
-        ));
-    }
-    Ok(())
-}
-
-async fn read_small_text(mut field: Field<'_>) -> Result<String, CookieUploadError> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = field
-        .chunk()
-        .await
-        .map_err(|error| CookieUploadError::bad_request(format!("invalid form field: {error}")))?
-    {
-        if bytes.len().saturating_add(chunk.len()) > MAX_TEXT_FIELD_BYTES {
-            return Err(CookieUploadError::bad_request("form field is too long"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    String::from_utf8(bytes).map_err(|_| CookieUploadError::bad_request("form field must be UTF-8"))
-}
-
 fn parse_platform(raw: &str) -> Result<OnlineVideoPlatform, CookieUploadError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "youtube" => Ok(OnlineVideoPlatform::YouTube),
@@ -71,7 +41,8 @@ pub(crate) async fn handle_cookie_upload(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Json<PlatformAuthRecord>, CookieUploadError> {
-    require_allowed_origin(&headers)?;
+    require_allowed_origin(&headers, "cross-origin cookie uploads are not allowed")
+        .map_err(CookieUploadError::bad_request)?;
 
     let mut platform: Option<OnlineVideoPlatform> = None;
     let mut file_bytes: Option<Vec<u8>> = None;
@@ -83,7 +54,9 @@ pub(crate) async fn handle_cookie_upload(
     {
         match field.name() {
             Some("platform") => {
-                let raw = read_small_text(field).await?;
+                let raw = read_small_text(field, MAX_TEXT_FIELD_BYTES)
+                    .await
+                    .map_err(CookieUploadError::bad_request)?;
                 platform = Some(parse_platform(&raw)?);
             }
             Some("file") => {
@@ -130,6 +103,7 @@ pub(crate) async fn handle_cookie_upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::header;
     use axum::http::HeaderValue;
 
     #[test]
@@ -150,7 +124,8 @@ mod tests {
             headers.insert(header::ORIGIN, origin_val);
             headers.insert(header::HOST, host_val);
             assert_eq!(
-                require_allowed_origin(&headers).is_ok(),
+                require_allowed_origin(&headers, "cross-origin cookie uploads are not allowed")
+                    .is_ok(),
                 allowed,
                 "origin={origin} host={host}"
             );

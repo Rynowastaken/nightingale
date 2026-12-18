@@ -72,7 +72,7 @@ pub use lyrics::{
     apply_timed_lyrics, load_lyrics_file, load_sidecar_lrc, provide_lrc, save_lyrics_and_realign,
     search_lrclib_for_hash,
 };
-pub use media_server::{MediaEndpoint, local_media_roots};
+pub use media_server::{ByteRange, MediaEndpoint, local_media_roots, parse_range};
 pub use online_auth::{
     BilibiliQrPollResult, BilibiliQrPollStatus, BilibiliQrStart, DetectedBrowser,
     DetectedBrowserProfile, OnlineAuthCapabilities, OnlineAuthMethod, OnlineAuthOverview,
@@ -94,11 +94,13 @@ pub use playback_queue::{PlaybackQueue, PlaybackQueueEntry};
 pub use playback_session::{PlaybackPlayer, PlaybackSession, PlaybackSessionStore};
 pub use profile::ProfileStore;
 pub use remote_bg_upload::{
-    CreatedUploadToken, MAX_REMOTE_IMAGE_BYTES, TokenAuthError, UploadScope, UploadTokenManager,
-    UploadTokenSessionInfo, configured_token_ttl, global_upload_token_manager,
+    CreatedUploadSession, CreatedUploadToken, MAX_REMOTE_IMAGE_BYTES, TokenAuthError, UploadScope,
+    UploadTokenManager, UploadTokenSessionInfo, configured_token_ttl, create_upload_session,
+    global_upload_token_manager,
 };
 pub use remote_control::{REMOTE_PORT, RemoteControl, RemoteInfo, lan_base, lan_ip};
 pub use scanner::{CacheReconcileSummary, reconcile_cache, start_scan};
+pub use secret::constant_time_eq;
 pub use song::{Song, SongOrigin};
 pub use song_export::{export_song_nge, exports_dir};
 pub use source::{
