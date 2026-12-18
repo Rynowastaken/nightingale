@@ -11,7 +11,7 @@ import {
   removePlaybackQueueEntry,
   type PlaybackQueueEntry,
 } from '@/bridge/playback-queue';
-import type { PlaybackPlayer, PlaybackTarget } from '@/bridge/playback-session';
+import { reservePlaybackSong, releasePlaybackSong, type PlaybackPlayer, type PlaybackTarget } from '@/bridge/playback-session';
 import { usePlaybackLauncher } from '@/features/playback/hooks/use-playback-launcher';
 import {
   preparePlayback,
@@ -21,9 +21,13 @@ import { t } from '@/i18n';
 import { PLAYBACK_QUEUE } from '@/shared/query-keys';
 import type { Song } from '@/types/Song';
 
-export function usePlaybackQueueQuery() {
+export function usePlaybackQueueQuery(remote = false) {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: PLAYBACK_QUEUE, queryFn: loadPlaybackQueue });
+  const query = useQuery({
+    queryKey: PLAYBACK_QUEUE,
+    queryFn: loadPlaybackQueue,
+    refetchInterval: remote ? 5000 : false,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -150,13 +154,19 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
   const { launch, reserveTarget } = usePlaybackLauncher();
   const { mutate, isLoading } = useMutation({
     mutationFn: async ({ entry, target, players }: StartInput): Promise<StartResult> => {
-      const song = await preparePlayback({
-        song: entry.song,
-        tempo: entry.tempo,
-        keyOffset: entry.keyOffset,
-      });
-      const nextEntries = await removePlaybackQueueEntry(entry.id);
-      return { id: entry.id, song, entries: nextEntries, target, players };
+      const lease = await reservePlaybackSong(entry.song);
+      try {
+        const song = await preparePlayback({
+          song: entry.song,
+          tempo: entry.tempo,
+          keyOffset: entry.keyOffset,
+        });
+        const nextEntries = await removePlaybackQueueEntry(entry.id);
+        return { id: lease, song, entries: nextEntries, target, players };
+      } catch (error) {
+        void releasePlaybackSong(lease).catch(() => {});
+        throw error;
+      }
     },
     onSuccess: ({ id, song, entries: nextEntries, target, players }) => {
       queryClient.setQueryData(PLAYBACK_QUEUE, nextEntries);
@@ -194,3 +204,4 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
 
   return { playNext, isPreparing: isLoading };
 }
+

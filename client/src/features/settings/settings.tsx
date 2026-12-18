@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router';
 
 import { setFullScreen, isFullScreen as tauriIsFullScreen } from '@/bridge/fullScreen';
 import { openUrl } from '@/bridge/opener';
+import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
+import { useChineseLyricsScript } from '@/features/playback/hooks/use-chinese-lyrics-script';
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
@@ -103,6 +105,10 @@ const analysisSettings = (config: AppConfig | undefined) => {
     return {
       asrEngine: DEFAULTS.asr_engine,
       separator: DEFAULTS.separator,
+      backingVocalsInKaraoke: DEFAULTS.backing_vocals_in_karaoke,
+      rmvpePitchEnabled: DEFAULTS.rmvpe_pitch_enabled,
+      asrVerifyLyrics: DEFAULTS.asr_verify_lyrics,
+      neteaseLyricsEnabled: DEFAULTS.netease_lyrics_enabled,
       whisperModel: DEFAULTS.whisper_model,
       beamSize: DEFAULTS.beam_size,
       alignBackend: DEFAULTS.align_backend,
@@ -115,6 +121,11 @@ const analysisSettings = (config: AppConfig | undefined) => {
   return {
     asrEngine: config.asr_engine ?? DEFAULTS.asr_engine,
     separator: config.separator ?? DEFAULTS.separator,
+    backingVocalsInKaraoke:
+      config.backing_vocals_in_karaoke ?? DEFAULTS.backing_vocals_in_karaoke,
+    rmvpePitchEnabled: config.rmvpe_pitch_enabled ?? DEFAULTS.rmvpe_pitch_enabled,
+    asrVerifyLyrics: config.asr_verify_lyrics ?? DEFAULTS.asr_verify_lyrics,
+    neteaseLyricsEnabled: config.netease_lyrics_enabled ?? DEFAULTS.netease_lyrics_enabled,
     whisperModel: config.whisper_model ?? DEFAULTS.whisper_model,
     beamSize: config.beam_size ?? DEFAULTS.beam_size,
     alignBackend: config.align_backend ?? DEFAULTS.align_backend,
@@ -131,6 +142,7 @@ export const SettingsPage = () => {
   const navigate = useNavigate();
   const { data: config } = useConfig();
   const { mutate } = useConfigMutation();
+  const { setScript } = useChineseLyricsScript();
   const { preference, setLanguage } = useTranslation();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -230,6 +242,7 @@ export const SettingsPage = () => {
 
   const resetDefaults = () => {
     mutate(DEFAULTS);
+    setScript('traditional');
     setMicMonitorGain(DEFAULTS.mic_monitor_gain);
     setMicLatencySec(DEFAULTS.mic_latency_compensation_sec);
     setMasterVolume(DEFAULTS.master_volume);
@@ -507,6 +520,9 @@ export const SettingsPage = () => {
                     }}
                   />
                 </Field>
+                <Field>
+                  <ChineseLyricsScriptSelect className={`w-full ${getFocusClassName(NAV.playback.lyricsChineseScript) ?? ''}`} />
+                </Field>
               </FieldGroup>
             </div>
           </TabsContent>
@@ -525,6 +541,48 @@ export const SettingsPage = () => {
                   triggerClassName={getFocusClassName(analysisNav.separator)}
                   onValueChange={(separator) => mutate({ separator })}
                 />
+              </Field>
+
+              <Field>
+                <Label>{t('settings.backingVocalsInKaraoke')}</Label>
+                <Hint>{t('settings.backingVocalsInKaraokeDescription')}</Hint>
+                <ButtonGroup>
+                  <Button
+                    variant={analysis.backingVocalsInKaraoke ? 'outline' : 'default'}
+                    onClick={() => mutate({ backing_vocals_in_karaoke: false })}
+                    className={getFocusClassName(analysisNav.backingVocalsInKaraoke, 0)}
+                  >
+                    {t('common.states.off')}
+                  </Button>
+                  <Button
+                    variant={analysis.backingVocalsInKaraoke ? 'default' : 'outline'}
+                    onClick={() => mutate({ backing_vocals_in_karaoke: true })}
+                    className={getFocusClassName(analysisNav.backingVocalsInKaraoke, 1)}
+                  >
+                    {t('common.states.on')}
+                  </Button>
+                </ButtonGroup>
+              </Field>
+
+              <Field>
+                <Label>{t('settings.rmvpePitchScoring')}</Label>
+                <Hint>{t('settings.rmvpePitchScoringDescription')}</Hint>
+                <ButtonGroup>
+                  <Button
+                    variant={analysis.rmvpePitchEnabled ? 'outline' : 'default'}
+                    onClick={() => mutate({ rmvpe_pitch_enabled: false })}
+                    className={getFocusClassName(analysisNav.rmvpePitch, 0)}
+                  >
+                    {t('common.states.off')}
+                  </Button>
+                  <Button
+                    variant={analysis.rmvpePitchEnabled ? 'default' : 'outline'}
+                    onClick={() => mutate({ rmvpe_pitch_enabled: true })}
+                    className={getFocusClassName(analysisNav.rmvpePitch, 1)}
+                  >
+                    {t('common.states.on')}
+                  </Button>
+                </ButtonGroup>
               </Field>
 
               <Field>
@@ -570,6 +628,48 @@ export const SettingsPage = () => {
                   </Field>
                 </>
               )}
+
+              <Field>
+                <Label>{t('settings.asrVerifyLyrics')}</Label>
+                <Hint>{t('settings.asrVerifyLyricsDescription')}</Hint>
+                <ButtonGroup>
+                  <Button
+                    variant={analysis.asrVerifyLyrics ? 'outline' : 'default'}
+                    onClick={() => mutate({ asr_verify_lyrics: false })}
+                    className={getFocusClassName(analysisNav.asrVerifyLyrics, 0)}
+                  >
+                    {t('common.states.off')}
+                  </Button>
+                  <Button
+                    variant={analysis.asrVerifyLyrics ? 'default' : 'outline'}
+                    onClick={() => mutate({ asr_verify_lyrics: true })}
+                    className={getFocusClassName(analysisNav.asrVerifyLyrics, 1)}
+                  >
+                    {t('common.states.on')}
+                  </Button>
+                </ButtonGroup>
+              </Field>
+
+              <Field>
+                <Label>{t('settings.neteaseLyrics')}</Label>
+                <Hint>{t('settings.neteaseLyricsDescription')}</Hint>
+                <ButtonGroup>
+                  <Button
+                    variant={analysis.neteaseLyricsEnabled ? 'outline' : 'default'}
+                    onClick={() => mutate({ netease_lyrics_enabled: false })}
+                    className={getFocusClassName(analysisNav.neteaseLyrics, 0)}
+                  >
+                    {t('common.states.off')}
+                  </Button>
+                  <Button
+                    variant={analysis.neteaseLyricsEnabled ? 'default' : 'outline'}
+                    onClick={() => mutate({ netease_lyrics_enabled: true })}
+                    className={getFocusClassName(analysisNav.neteaseLyrics, 1)}
+                  >
+                    {t('common.states.on')}
+                  </Button>
+                </ButtonGroup>
+              </Field>
 
               <Field>
                 <Label htmlFor="align-backend-1">{t('settings.alignmentModel')}</Label>

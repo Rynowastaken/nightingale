@@ -75,6 +75,9 @@ pub enum SongOrigin {
         source_url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<u32>,
+        /// Only queue downloads created by this version are disposable.
+        #[serde(default)]
+        temporary: bool,
     },
 }
 
@@ -674,3 +677,4 @@ fn parse_ffmpeg_duration(s: &str) -> f64 {
         0.0
     }
 }
+

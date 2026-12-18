@@ -2,7 +2,7 @@
  * Owns visual background selection, Pixabay flavor, and playable song-video path.
  */
 
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createContext,
   useCallback,
@@ -15,12 +15,15 @@ import {
 import { toast } from 'sonner';
 
 import { listenSongBackgroundUpdated, setSongCustomBackground } from '@/bridge/online-import';
+import type { CustomBackground } from '@/types/CustomBackground';
 import { ensurePlayableSourceVideo } from '@/bridge/playback';
+import { invoke, listen } from '@/bridge/runtime';
 import {
   createPlaybackThemes,
   initialThemeKey,
   nextThemeKey,
   selectionForTheme,
+  selectionKey,
   themeKey,
   type PlaybackTheme,
 } from '@/features/playback/components/theme';
@@ -34,10 +37,12 @@ import {
 import { t } from '@/i18n';
 import { CONFIG, SONGS } from '@/shared/query-keys';
 import type { AppConfig } from '@/types/AppConfig';
+import type { BackgroundSelection } from '@/types/BackgroundSelection';
 import type { Song } from '@/types/Song';
 
 export type PlaybackThemeState = {
   theme: PlaybackTheme;
+  baseTheme: PlaybackTheme;
   themes: readonly PlaybackTheme[];
   videoFlavor: VideoFlavor;
   sourceVideoPath: string | undefined;
@@ -163,12 +168,49 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
     };
   }, [fileHash, queryClient, song.is_video]);
 
+  const { data: temporary } = useQuery({
+    queryKey: ['temporary-background'],
+    queryFn: () => invoke<CustomBackground | null>('get_temporary_background'),
+    refetchInterval: 2000,
+  });
+  useEffect(() => {
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void listen('temporary-background-changed', () => {
+      void queryClient.invalidateQueries({ queryKey: ['temporary-background'] });
+    }).then((unlisten) => {
+      if (cancelled) unlisten(); else stop = unlisten;
+    }).catch(() => undefined);
+    return () => { cancelled = true; stop?.(); };
+  }, [queryClient]);
+
   const defaultFallbackTheme =
     (song.is_video ? themes.find((candidate) => candidate.kind === 'source') : undefined) ??
     themes[0];
-  const theme =
+  const baseTheme =
     themes.find((candidate) => themeKey(candidate) === currentThemeKey) ?? defaultFallbackTheme;
+  const theme: PlaybackTheme = temporary ? { kind: 'custom', background: temporary } : baseTheme;
   const sourceVideoPath = resolveSourceVideoPath(song, playableVideo);
+
+  // The host config is refreshed after a remote selection. Apply that choice
+  // in-place without remounting the audio engine or resetting the song timing.
+  useEffect(() => {
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void listen<BackgroundSelection>('remote-background-selected', ({ payload }) => {
+      setCurrentThemeKey(selectionKey(payload));
+    }).then((unlisten) => {
+      if (cancelled) {
+        unlisten();
+      } else {
+        stop = unlisten;
+      }
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, []);
 
   const selectTheme = useCallback(
     (key: string) => {
@@ -240,6 +282,7 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
   const stateValue = useMemo<PlaybackThemeState>(
     () => ({
       theme,
+      baseTheme,
       themes,
       videoFlavor: FLAVORS[flavorIndex % FLAVORS.length],
       sourceVideoPath,
@@ -251,6 +294,7 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
     }),
     [
       theme,
+      baseTheme,
       themes,
       flavorIndex,
       sourceVideoPath,

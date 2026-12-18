@@ -126,8 +126,25 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
                 f"[nightingale:LOG] Loading Qwen forced aligner on {device} ({dtype})",
                 flush=True,
             )
-            processor = AutoProcessor.from_pretrained(QWEN_MODEL_ID)
-            model = AutoModelForTokenClassification.from_pretrained(QWEN_MODEL_ID, dtype=dtype)
+            from hf_logging import configure_clean_ml_logging, suppress_transformers_load_report
+            from models import download_hf_repo_with_progress
+
+            configure_clean_ml_logging()
+            try:
+                local_path = str(
+                    download_hf_repo_with_progress(
+                        QWEN_MODEL_ID, stage="alignment", display_name="Qwen3-ForcedAligner"
+                    )
+                )
+                local_only = True
+            except Exception:
+                local_path = QWEN_MODEL_ID
+                local_only = False
+            with suppress_transformers_load_report():
+                processor = AutoProcessor.from_pretrained(local_path, local_files_only=local_only)
+                model = AutoModelForTokenClassification.from_pretrained(
+                    local_path, dtype=dtype, local_files_only=local_only
+                )
             model = model.to(device)
             model.eval()
             held.append(model)

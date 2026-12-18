@@ -1,4 +1,5 @@
 import {
+  CaptionsIcon,
   ChevronDownIcon,
   EarIcon,
   ImageIcon,
@@ -11,6 +12,8 @@ import {
 import { forwardRef, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { MicDevice } from '@/features/microphone/queries/use-mic-devices';
+import { BackgroundFitSelect } from '@/features/playback/components/background-fit-select';
+import { ChineseLyricsScriptSelect } from '@/features/playback/components/chinese-lyrics-script-select';
 import { usePlaybackConfigPersist } from '@/features/playback/hooks/use-playback-config-persist';
 import {
   describeBackgroundSource,
@@ -235,6 +238,18 @@ function ThemeSetting({
           </Select>
         )}
       </HudSetting>
+
+      {expanded && (
+        <HudSetting icon={ImageIcon} label={t('playback.background.fit')}>
+          <BackgroundFitSelect showLabel={false} size="sm" className={HUD_SELECT_CLASS} />
+        </HudSetting>
+      )}
+
+      {expanded && (
+        <HudSetting icon={CaptionsIcon} label={t('settings.chineseLyricsScript')}>
+          <ChineseLyricsScriptSelect showLabel={false} size="sm" className={HUD_SELECT_CLASS} />
+        </HudSetting>
+      )}
 
       {expanded && isPixabayTheme(theme) && (
         <FlavorSetting

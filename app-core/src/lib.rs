@@ -6,8 +6,13 @@ mod error;
 mod library_db;
 mod library_menu;
 mod library_model;
+pub mod logging;
 mod lrc;
 mod lyrics;
+mod lyrics_cache;
+mod lyrics_netease;
+mod yrc;
+mod youtube_captions;
 pub mod media_server;
 pub mod nge_format;
 pub mod online_auth;
@@ -22,6 +27,8 @@ mod scanner;
 mod secret;
 mod song;
 mod song_export;
+mod temporary_queue;
+pub use temporary_queue::cleanup_unreferenced_online_songs;
 mod source;
 pub mod tools;
 mod usdx;
@@ -29,15 +36,19 @@ mod vendor;
 mod vendor_scripts;
 
 pub use analyzer::{
-    AnalysisQueue, cancel_analysis, delete_cache, enqueue, realign, reanalyze_force_transcribe,
-    reanalyze_full, reanalyze_transcript, refresh_metadata, shutdown_server,
+    AnalysisJobState, AnalysisProgressSnapshot, AnalysisQueue, QueuedStatus, cancel_analysis,
+    delete_cache, download_karaoke_model, enqueue, get_analysis_progress, list_karaoke_models,
+    load_pitch_reference, realign, reanalyze_force_transcribe, reanalyze_full,
+    reanalyze_transcript, refresh_metadata, register_analysis_progress_listener, retry_analysis,
+    score_voice_recording, score_voice_stream_chunk, shutdown_server,
 };
 pub use backgrounds::{
     BackgroundSelection, CustomBackground, CustomBackgroundKind, CustomBackgroundSource,
     MAX_BACKGROUND_UPLOAD_BYTES, add_custom_background_url, custom_background_kind_for_name,
     custom_background_max_bytes, import_custom_background_file, load_custom_background_shader,
-    register_sanitized_image_background, remove_custom_background, resolve_custom_background_path,
-    resolve_managed_image_file,
+    clear_temporary_background, cleanup_temporary_backgrounds, register_sanitized_image_background,
+    remove_custom_background, replace_temporary_background, resolve_custom_background_path,
+    resolve_managed_image_file, save_temporary_background, temporary_background,
 };
 pub use cache::{
     CacheDir, CachePaths, CacheStats, cache_roots, change_app_data_path, clear_models,
@@ -45,6 +56,7 @@ pub use cache::{
     set_default_data_path, tools_dir,
 };
 pub use config::{AppConfig, LibrarySource, LibrarySourceEntry, WindowState};
+pub use logging::{LogRotationPolicy, RotatingLogWriter, is_nightingale_log_name, open_rotating_log_file, strip_ansi_bytes, total_log_bytes};
 pub use library_db::{init_library, library_db_path};
 pub use library_menu::{LibraryMenuItem, LibraryMenuItems, load_library_menu_items};
 pub use library_model::{
@@ -205,9 +217,11 @@ pub fn clear_library_sources() -> Result<AppConfig, String> {
 }
 
 pub fn startup() -> Result<(), String> {
+    cleanup_temporary_backgrounds();
     init_library().map_err(|e| e.to_string())?;
 
     AnalysisQueue::clear();
+    cleanup_unreferenced_online_songs(&std::collections::HashSet::new());
 
     let config = AppConfig::load();
     if let Err(e) = library_db::backfill_source_ids(&config.library_sources) {
@@ -252,7 +266,6 @@ pub struct RemoteBackgroundUploadResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub song: Option<Song>,
 }
-
 /// Imports a YouTube or Bilibili video URL into the local Nightingale library
 /// via yt-dlp, reusing the existing video playback and ML analysis pipeline.
 pub fn import_online_song(
@@ -260,6 +273,15 @@ pub fn import_online_song(
     auto_analyze: bool,
     on_progress: impl Fn(OnlineImportProgress),
 ) -> Result<OnlineImportResult, OnlineImportError> {
+    import_online_song_inner(raw_url, auto_analyze, false, on_progress)
+}
+
+/// Queue imports are ephemeral unless the host explicitly imports them into the library.
+pub fn import_online_song_for_queue(raw_url: &str, on_progress: impl Fn(OnlineImportProgress)) -> Result<OnlineImportResult, OnlineImportError> {
+    import_online_song_inner(raw_url, false, true, on_progress)
+}
+
+fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, on_progress: impl Fn(OnlineImportProgress)) -> Result<OnlineImportResult, OnlineImportError> {
     let mut parsed = parse_online_url(raw_url)?;
     on_progress(OnlineImportProgress {
         stage: "validating".to_string(),
@@ -272,10 +294,22 @@ pub fn import_online_song(
         parsed = online_import::resolve_b23_short_link(&parsed)?;
     }
 
-    if let Ok(Some(existing)) =
+    let limits = ImportLimits::from_env();
+    // Serializes two concurrent requests for the same canonical video through
+    // lookup, download and DB insertion, without holding up other video IDs.
+    let _request = temporary_queue::lock_import_key(parsed.dedupe_key());
+    if let Ok(Some(mut existing)) =
         library_db::find_online_video_song(parsed.platform, &parsed.video_id, parsed.page)
         && existing.path.is_file()
     {
+        online_import::validate_import_duration(existing.duration_secs, limits.max_duration_secs)?;
+        if !temporary {
+            existing = library_db::promote_online_song(&existing)
+                .map_err(|error| OnlineImportError::DownloadFailed(error.to_string()))?;
+        }
+        if auto_analyze && !existing.is_analyzed && is_ready() {
+            let _ = enqueue(SongTarget::Hashes { hashes: vec![existing.file_hash.clone()] });
+        }
         return Ok(OnlineImportResult {
             song: existing,
             already_existed: true,
@@ -287,7 +321,6 @@ pub fn import_online_song(
     let cache = CacheDir::new();
     let songs_cache = cache::songs_cache_dir();
     let imports_dir = songs_cache.join("imports");
-    let limits = ImportLimits::from_env();
     let completed = match online_import::execute_import_pipeline(
         &online_import::RealYtDlpRunner,
         &parsed,
@@ -355,6 +388,7 @@ pub fn import_online_song(
             video_id: parsed.video_id,
             source_url: parsed.canonical_url,
             page: parsed.page,
+            temporary,
         },
         no_stems: false,
         custom_background_id: None,

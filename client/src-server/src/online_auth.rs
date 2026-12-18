@@ -126,3 +126,34 @@ pub(crate) async fn handle_cookie_upload(
 
     Ok(Json(record))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn cookies_allow_same_origin_and_lan_reject_cross_origin() {
+        for (origin, host, allowed) in [
+            ("https://example.test", "example.test", true),
+            ("http://localhost:8080", "localhost:8080", true),
+            ("http://192.168.1.2:8080", "192.168.1.2:8080", true),
+            ("https://other.test", "example.test", false),
+        ] {
+            let mut headers = HeaderMap::new();
+            let Ok(origin_val) = HeaderValue::from_str(origin) else {
+                panic!("valid origin header");
+            };
+            let Ok(host_val) = HeaderValue::from_str(host) else {
+                panic!("valid host header");
+            };
+            headers.insert(header::ORIGIN, origin_val);
+            headers.insert(header::HOST, host_val);
+            assert_eq!(
+                require_allowed_origin(&headers).is_ok(),
+                allowed,
+                "origin={origin} host={host}"
+            );
+        }
+    }
+}

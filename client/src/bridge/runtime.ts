@@ -39,16 +39,20 @@ const nativeCommands = new Set([
   'import_custom_background',
   'get_media_endpoint',
   'remote_control_info',
+  'host_admin_password_configured',
+  'host_set_initial_admin_password',
   'list_microphones',
   'start_mic_capture',
   'set_mic_monitoring',
   'stop_mic_capture',
 ]);
 
+const userSurface = (): boolean => window.location.pathname.replace(/\/+$/, '') === '/q';
+
 const apiCall = async (name: string, args: InvokeArgs): Promise<unknown> => {
   const res = await fetch(`/api/cmd/${name}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(userSurface() ? { 'x-nightingale-surface': 'user' } : {}) },
     body: JSON.stringify(args ?? {}),
   });
 
@@ -79,7 +83,7 @@ const wsListeners = new Map<string, Set<WsListener>>();
 const wsUrl = (): string => {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 
-  return `${proto}//${window.location.host}/ws`;
+  return `${proto}//${window.location.host}/ws${userSurface() ? '?surface=user' : ''}`;
 };
 
 function parseWsEnvelope(data: unknown): WsEnvelope | null {
@@ -221,6 +225,10 @@ export const invokeOnUnload = (name: string, args?: InvokeArgs): void => {
     return;
   }
 
+  if (userSurface()) {
+    void invoke(name, args).catch(() => undefined);
+    return;
+  }
   const body = new Blob([JSON.stringify(args ?? {})], { type: 'application/json' });
   if (!navigator.sendBeacon(`/api/cmd/${name}`, body)) {
     void invoke(name, args).catch(() => undefined);

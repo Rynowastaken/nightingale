@@ -1,3 +1,4 @@
+import type { AnalysisProgressSnapshot } from '@/types/AnalysisProgressSnapshot';
 import { useQueryClient } from '@tanstack/react-query';
 import { ListPlusIcon, PlayIcon, UsersIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -26,6 +27,7 @@ import { useSongDetailsNav } from './use-song-details-nav';
 type SongDetailsSidebarProps = {
   song: Song;
   queueStatus?: QueuedStatus;
+  analysisProgress?: AnalysisProgressSnapshot;
   onClose: () => void;
 };
 
@@ -72,7 +74,7 @@ function AddToQueueButton({ song, tempo, keyOffset, ready, preparing }: AddToQue
   );
 }
 
-export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSidebarProps) => {
+export const SongDetailsSidebar = ({ song, queueStatus, analysisProgress, onClose }: SongDetailsSidebarProps) => {
   const queryClient = useQueryClient();
   const bestScores = useBestScoresBySongForActiveProfile();
   const { detailsRef, closeDetails } = useSongDetailsNav(onClose);
@@ -141,6 +143,7 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
       <SongDetailsHeader
         song={song}
         queueStatus={queueStatus}
+        analysisProgress={analysisProgress}
         bestScore={bestScores.get(song.file_hash)}
         onClose={closeDetails}
       />

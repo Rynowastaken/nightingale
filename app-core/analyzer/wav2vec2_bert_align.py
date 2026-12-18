@@ -23,8 +23,23 @@ def load_model(device: str) -> dict:
     """
     from transformers import Wav2Vec2BertForCTC, Wav2Vec2BertProcessor
 
-    processor = Wav2Vec2BertProcessor.from_pretrained(MODEL_ID)
-    model = Wav2Vec2BertForCTC.from_pretrained(MODEL_ID).to(device)
+    from hf_logging import configure_clean_ml_logging, suppress_transformers_load_report
+    from models import download_hf_repo_with_progress
+
+    configure_clean_ml_logging()
+    try:
+        local_path = str(
+            download_hf_repo_with_progress(
+                MODEL_ID, stage="alignment", display_name="Wav2Vec2-BERT Aligner"
+            )
+        )
+        local_only = True
+    except Exception:
+        local_path = MODEL_ID
+        local_only = False
+    with suppress_transformers_load_report():
+        processor = Wav2Vec2BertProcessor.from_pretrained(local_path, local_files_only=local_only)
+        model = Wav2Vec2BertForCTC.from_pretrained(local_path, local_files_only=local_only).to(device)
     model.eval()
     vocab = processor.tokenizer.get_vocab()
     return {

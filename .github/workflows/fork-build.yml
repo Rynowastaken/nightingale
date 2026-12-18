@@ -1,0 +1,183 @@
+name: Fork build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, integration/online-platforms]
+    paths:
+      - 'app-core/**'
+      - 'app-api/**'
+      - 'client/**'
+      - 'xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - '.github/workflows/fork-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-desktop:
+    name: Windows x64 desktop
+    # VS 2022's STL is compatible with the runner's LLVM; the current
+    # windows-latest VS 2026/2027 STL requires a newer Clang than is installed.
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.2.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.94.1
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: fork-windows-vs2022
+      - name: Configure LLVM for ASIO bindings
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (!(Test-Path "$llvm\libclang.dll")) {
+            choco install llvm --no-progress -y
+          }
+          if (!(Test-Path "$llvm\libclang.dll")) {
+            throw "LLVM libclang.dll was not found"
+          }
+          & "$llvm\clang.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "LLVM clang failed to start" }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products '*' -version '[17.0,18.0)' -property installationPath
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+      # asio-sys's automatic extraction fails on some Windows runner images.
+      # Extract explicitly with Windows tar and discover the SDK root.
+      - name: Download and unpack ASIO SDK
+        shell: pwsh
+        env:
+          ASIO_SDK_URL: ${{ vars.ASIO_SDK_URL }}
+          ASIO_SDK_SHA256: ${{ vars.ASIO_SDK_SHA256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://www.steinberg.net/asiosdk'
+          if ($env:ASIO_SDK_URL -or $env:ASIO_SDK_SHA256) {
+            if (!$env:ASIO_SDK_URL -or !$env:ASIO_SDK_SHA256) {
+              throw "Set both ASIO_SDK_URL and ASIO_SDK_SHA256, or neither."
+            }
+            $url = $env:ASIO_SDK_URL
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'asio-sdk.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'asio-sdk-unpacked'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "ASIO SDK SHA256: $actual"
+          if ($env:ASIO_SDK_SHA256 -and $actual -ne $env:ASIO_SDK_SHA256.ToLowerInvariant()) {
+            throw "ASIO SDK checksum mismatch."
+          }
+          & tar.exe -xf $zip -C $dest
+          if ($LASTEXITCODE -ne 0) { throw "ASIO SDK extraction failed." }
+          $roots = @(Get-ChildItem -Path $dest -Recurse -File -Filter 'asio.h' |
+            Where-Object { $_.Directory.Name -eq 'common' } |
+            ForEach-Object { $_.Directory.Parent.FullName } |
+            Where-Object {
+              (Test-Path (Join-Path $_ 'host/asiodrivers.h')) -and
+              (Test-Path (Join-Path $_ 'host/pc')) -and
+              (Test-Path (Join-Path $_ 'common/asiosys.h'))
+            } | Select-Object -Unique)
+          if ($roots.Count -ne 1) { throw "Could not identify a unique complete ASIO SDK root." }
+          Write-Host "Using ASIO SDK: $($roots[0])"
+          "CPAL_ASIO_DIR=$($roots[0])" >> $env:GITHUB_ENV
+          # Recent SDK headers use root-relative includes (host/..., common/...).
+          # asio-sys 0.4.0 only adds the subdirectories to cc and bindgen.
+          # Add the SDK root to BOTH compilers rather than modifying SDK files.
+          $includeRoot = $roots[0].Replace('\', '/')
+          ('CXXFLAGS=/I"{0}"' -f $includeRoot) >> $env:GITHUB_ENV
+          "CC_SHELL_ESCAPED_FLAGS=1" >> $env:GITHUB_ENV
+          ('BINDGEN_EXTRA_CLANG_ARGS=-I"{0}"' -f $includeRoot) >> $env:GITHUB_ENV
+          foreach ($header in @('host/pc/asiolist.h', 'common/iasiodrv.h', 'host/asiodrivers.h')) {
+            if (!(Test-Path (Join-Path $roots[0] $header))) { throw "Missing ASIO SDK header: $header" }
+          }
+      - name: Install frontend dependencies
+        run: pnpm --dir client install --frozen-lockfile
+      - name: Compile Windows desktop
+        run: pnpm --dir client tauri build --no-bundle
+      # Keep the executable even if a later WiX/NSIS packaging step fails.
+      - name: Upload standalone Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nightingale-Windows-x64-standalone
+          path: target/release/Nightingale.exe
+          if-no-files-found: error
+          retention-days: 30
+      - name: Bundle unsigned Windows installers
+        run: pnpm --dir client tauri bundle --bundles nsis,msi
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nightingale-Windows-x64
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 30
+
+  linux-server:
+    name: Linux x64 Web Server
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.2.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.94.1
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: fork-server
+      - name: Install frontend dependencies
+        run: pnpm --dir client install --frozen-lockfile
+      - name: Build frontend
+        run: pnpm --dir client build
+      - name: Test lyric display conversion
+        run: node --experimental-strip-types --test client/tests/chinese-lyrics.test.mjs
+      - name: Test permission and session logic
+        run: |
+          cargo test --locked -p server -p app-api --lib
+          cargo test --locked -p app-core --lib online_search_tests
+          cargo test --locked -p app-core --lib lrclib_search_tests
+      - name: Build Web Server
+        run: cargo build --release --locked -p server
+      - name: Package server
+        run: |
+          mkdir -p dist
+          cp target/release/server dist/nightingale
+          tar -C dist -czf nightingale-server-linux-x64.tar.gz nightingale
+          sha256sum nightingale-server-linux-x64.tar.gz > nightingale-server-linux-x64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nightingale-Linux-Web-Server-x64
+          path: |
+            nightingale-server-linux-x64.tar.gz
+            nightingale-server-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
+

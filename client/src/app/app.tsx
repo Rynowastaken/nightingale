@@ -4,12 +4,15 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router';
 
+import { isTauri } from '@/bridge/runtime';
+import { HostAdminSetup } from '@/features/remote/host-admin-setup';
 import { UPDATES_SUPPORTED } from '@/bridge/platform';
 import { loadInterfaceLanguage } from '@/bridge/remote-control';
 import { LibraryPage } from '@/features/library/library-page';
 import { MenuLayout } from '@/features/menu/menu';
 import { MenuFocusProvider } from '@/features/menu/providers/menu-focus-context';
 import { Playback } from '@/features/playback/playback';
+import { RemoteAdminPage } from '@/features/remote/remote-admin';
 import { RemoteQueuePage } from '@/features/remote/remote-queue';
 import { ToolBootstrapIndicator } from '@/features/settings/components/tool-bootstrap-indicator';
 import { SettingsPage } from '@/features/settings/settings';
@@ -30,7 +33,7 @@ const queryClient = new QueryClient();
  * The phone page skips the desktop shell: it has no host config, no window
  * chrome, and no business loading library or playback state.
  */
-const isRemoteQueue = (): boolean => window.location.pathname.replace(/\/+$/, '') === '/q';
+const isRemoteQueue = (): boolean => ['/q', '/admin'].includes(window.location.pathname.replace(/\/+$/, ''));
 
 const UpdateAutoCheck = () => {
   useUpdate();
@@ -40,6 +43,7 @@ const UpdateAutoCheck = () => {
 
 const InnerWrapper = () => (
   <>
+    {isTauri && window.location.pathname !== '/playback' && <HostAdminSetup />}
     <MenuFocusProvider>
       <BrowserRouter>
         <TauriAppShell>
@@ -87,6 +91,7 @@ const RemoteShell = () => (
       <BrowserRouter>
         <Routes>
           <Route path="/q" element={<RemoteQueuePage />} />
+          <Route path="/admin" element={<RemoteAdminPage />} />
         </Routes>
       </BrowserRouter>
       <Toaster />

@@ -247,6 +247,7 @@ pub(crate) fn public_upload_router(state: AppState) -> Router {
             "/api/remote-bg/upload",
             post(handle_upload).layer(DefaultBodyLimit::max(body_limit)),
         )
+        .route("/api/backgrounds/image/:id", get(handle_serve_image))
         .with_state(state)
 }
 

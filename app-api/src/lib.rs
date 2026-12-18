@@ -1,4 +1,6 @@
 mod vendor;
+mod online_queue;
+mod remote_admin;
 
 use std::{
     io::{Read, Seek, SeekFrom},
@@ -52,11 +54,18 @@ pub struct CommandState {
     playback_progress: Arc<Mutex<PlaybackProgress>>,
     playback_options: Arc<Mutex<PlaybackOptions>>,
     remote_microphones: Arc<Mutex<Vec<RemoteMicrophone>>>,
+    online_queue: Arc<online_queue::OnlineQueue>,
 }
 
-/// Bridges tool manager progress events into `state` (Tauri IPC or server WS)
+/// Bridges analysis & tool manager progress events into `state` (Tauri IPC or server WS)
 /// and launches the non-blocking background tool bootstrap + daily update check.
 pub fn start_tool_bootstrap(state: CommandState) {
+    let analysis_runtime = state.runtime.clone();
+    app_core::register_analysis_progress_listener(move |snapshot| {
+        if let Ok(val) = serde_json::to_value(&snapshot) {
+            analysis_runtime.emit("analysis-progress", val);
+        }
+    });
     let runtime = state.runtime.clone();
     app_core::register_progress_listener(move |event| {
         if let Ok(val) = serde_json::to_value(&event) {
@@ -92,6 +101,7 @@ impl CommandState {
             playback_progress: Arc::new(Mutex::new(PlaybackProgress::default())),
             playback_options: Arc::new(Mutex::new(PlaybackOptions::default())),
             remote_microphones: Arc::new(Mutex::new(Vec::new())),
+            online_queue: Arc::new(online_queue::OnlineQueue::default()),
         }
     }
 
@@ -353,6 +363,7 @@ impl std::error::Error for CommandError {}
 
 type ApiError = CommandError;
 type CmdResult = Result<Value, CommandError>;
+static PROFILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 struct EventEmitter(Arc<dyn CommandRuntime>);
@@ -373,20 +384,62 @@ impl EventEmitter {
     }
 }
 
+pub fn notify_temporary_background_changed(state: &CommandState) {
+    EventEmitter(state.runtime.clone()).emit("temporary-background-changed", &());
+}
+pub fn user_command_allowed(name: &str) -> bool {
+    matches!(name, "load_playback_queue" | "add_playback_queue_entry" | "remove_playback_queue_entry" |
+        "load_songs" | "load_interface_language" | "load_playback_status" | "load_playback_progress" |
+        "search_online_videos" | "submit_online_queue_request" | "load_online_queue_requests" | "remove_online_queue_request")
+}
+
+pub async fn dispatch_for_user(state: CommandState, name: &str, payload: Value, owner: &str) -> CmdResult {
+    if !user_command_allowed(name) {
+        return Err(CommandError { status: 403, message: "Admin authentication required".to_string() });
+    }
+    dispatch_inner(state, name, payload, Some(owner)).await
+}
+
 pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdResult {
+    dispatch_inner(state, name, payload, None).await
+}
+
+async fn dispatch_inner(state: CommandState, name: &str, payload: Value, owner: Option<&str>) -> CmdResult {
     let events = EventEmitter(state.runtime.clone());
+    online_queue::ensure_cleanup_worker(&state);
 
     match name {
         // ── Config ───────────────────────────────────────────────────────
         "load_config" => Ok(serde_json::to_value(AppConfig::load()).map_err(serde_err)?),
         "save_config" => save_config_cmd(events, payload),
+        "load_remote_admin_settings" => Ok(remote_admin::settings(&AppConfig::load())),
+        "patch_remote_admin_settings" => remote_admin::patch(events, payload),
         "analyzer_setup_refresh_needed" => Ok(Value::Bool(
             AppConfig::load().analyzer_setup_refresh_needed(),
         )),
 
         // ── Backgrounds ─────────────────────────────────────────────────
+        "load_remote_backgrounds" => Ok(remote_backgrounds(&AppConfig::load())),
+        "get_temporary_background" => serde_json::to_value(app_core::temporary_background()).map_err(serde_err),
+        "clear_temporary_background" => {
+            app_core::clear_temporary_background().map_err(ApiError::bad_request)?;
+            events.emit("temporary-background-changed", &());
+            Ok(remote_backgrounds(&AppConfig::load()))
+        }
+        "save_temporary_background" => {
+            let saved = app_core::save_temporary_background().map_err(ApiError::bad_request)?;
+            select_remote_background_cmd(events, json!({ "kind": "custom", "id": saved.id }))
+        }
+        "select_remote_background" => select_remote_background_cmd(events, payload),
         "add_custom_background_url" => add_custom_background_url_cmd(payload),
         "remove_custom_background" => remove_custom_background_cmd(payload),
+        "remove_remote_background" => {
+            let args: CustomBackgroundIdArgs = deserialize(payload)?;
+            let config = app_core::remove_custom_background(&args.id).map_err(ApiError::bad_request)?;
+            events.emit("remote-admin-settings-changed", &());
+            events.emit("temporary-background-changed", &());
+            Ok(remote_backgrounds(&config))
+        }
         "resolve_custom_background_path" => resolve_custom_background_path_cmd(payload),
         "load_custom_background_shader" => load_custom_background_shader_cmd(payload),
         "set_song_custom_background" => set_song_custom_background_cmd(events, payload),
@@ -423,6 +476,7 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         "online_auth_bilibili_qr_poll" => online_auth_bilibili_qr_poll_cmd(payload).await,
         "online_auth_bilibili_qr_cancel" => online_auth_bilibili_qr_cancel_cmd(payload),
 
+
         // ── Cache ────────────────────────────────────────────────────────
         "calculate_cache_stats" => {
             Ok(serde_json::to_value(CacheStats::calculate()).map_err(serde_err)?)
@@ -443,23 +497,32 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         "read_log" => Ok(Value::String(read_log_tail())),
 
         // ── Profile ──────────────────────────────────────────────────────
-        "load_profiles" => Ok(serde_json::to_value(ProfileStore::load()).map_err(serde_err)?),
+        "load_profiles" => {
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
+            Ok(serde_json::to_value(ProfileStore::load()).map_err(serde_err)?)
+        }
         "create_profile" => {
             let args: NameArgs = deserialize(payload)?;
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
             let mut store = ProfileStore::load();
             store.create_profile(args.name);
+            events.emit("profiles-changed", &());
             Ok(Value::Null)
         }
         "switch_profile" => {
             let args: NameArgs = deserialize(payload)?;
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
             let mut store = ProfileStore::load();
             store.switch_profile(&args.name);
+            events.emit("profiles-changed", &());
             Ok(Value::Null)
         }
         "delete_profile" => {
             let args: NameArgs = deserialize(payload)?;
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
             let mut store = ProfileStore::load();
             store.delete_profile(&args.name);
+            events.emit("profiles-changed", &());
             Ok(Value::Null)
         }
         "add_score" => {
@@ -471,12 +534,21 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                 profile: Option<String>,
             }
             let args: Args = deserialize(payload)?;
+            let _guard = PROFILE_LOCK.lock().map_err(|_| ApiError::internal("Profiles unavailable"))?;
             let mut store = ProfileStore::load();
             store.add_score(&args.song_hash, args.score, args.profile.as_deref());
+            events.emit("profiles-changed", &());
             Ok(Value::Null)
         }
 
         // ── Playback queue ───────────────────────────────────────────────
+        "search_online_videos" => online_queue::search(state, payload).await,
+        "submit_online_queue_request" => online_queue::submit(state, payload, owner),
+        "load_online_queue_requests" => online_queue::load(&state, owner),
+        "remove_online_queue_request" => online_queue::remove(&state, payload, owner),
+        "reserve_playback_song" => online_queue::reserve_playback(&state, payload),
+        "renew_playback_song" => online_queue::change_playback_lease(&state, payload, false),
+        "release_playback_song" => online_queue::change_playback_lease(&state, payload, true),
         "load_playback_queue" => {
             let entries = state.playback_queue.entries().map_err(ApiError::internal)?;
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
@@ -494,6 +566,7 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                 add_to_front: bool,
             }
             let args: Args = deserialize(payload)?;
+            let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
             let entries = state
                 .playback_queue
                 .add(
@@ -502,6 +575,7 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                     args.tempo,
                     args.key_offset,
                     args.add_to_front,
+                    owner,
                 )
                 .map_err(ApiError::bad_request)?;
             events.emit("playback-queue-changed", &entries);
@@ -528,14 +602,18 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                 id: String,
             }
             let args: Args = deserialize(payload)?;
-            let entries = state
-                .playback_queue
-                .remove(&args.id)
-                .map_err(ApiError::internal)?;
+            let entries = if let Some(owner) = owner {
+                state.playback_queue.remove_owned(&args.id, owner)
+                    .map_err(|message| CommandError { status: 403, message })?
+            } else {
+                state.playback_queue.remove(&args.id).map_err(ApiError::internal)?
+            };
             events.emit("playback-queue-changed", &entries);
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
         }
         "clear_playback_queue" => {
+            let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
+            online_queue::clear(&state)?;
             let entries = state.playback_queue.clear().map_err(ApiError::internal)?;
             events.emit("playback-queue-changed", &entries);
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
@@ -781,6 +859,9 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         "load_analysis_queue" => {
             Ok(serde_json::to_value(AnalysisQueue::load()).map_err(serde_err)?)
         }
+        "get_analysis_progress" => {
+            Ok(serde_json::to_value(app_core::get_analysis_progress()).map_err(serde_err)?)
+        }
         "load_library_menu_items" => {
             let items: LibraryMenuItems = app_core::load_library_menu_items()
                 .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -798,6 +879,12 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             let args: SongTargetArgs = deserialize(payload)?;
             Ok(Value::from(
                 app_core::cancel_analysis(args.target).map_err(ApiError::internal)?,
+            ))
+        }
+        "retry_analysis" => {
+            let args: SongTargetArgs = deserialize(payload)?;
+            Ok(Value::from(
+                app_core::retry_analysis(args.target).map_err(ApiError::internal)?,
             ))
         }
         "delete_song_cache" => {
@@ -917,6 +1004,82 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             let args: FileHashArgs = deserialize(payload)?;
             app_core::load_transcript(&args.file_hash)
                 .map_err(|e| ApiError::internal(e.to_string()))
+        }
+        "load_pitch_reference" => {
+            let args: FileHashArgs = deserialize(payload)?;
+            let val = tokio::task::spawn_blocking(move || {
+                app_core::load_pitch_reference(&args.file_hash)
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::internal)?;
+            Ok(serde_json::to_value(val).map_err(serde_err)?)
+        }
+        "score_voice_recording" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                file_hash: String,
+                voice_path: String,
+                #[serde(default)]
+                key_offset: i32,
+            }
+            let args: Args = deserialize(payload)?;
+            let val = tokio::task::spawn_blocking(move || {
+                app_core::score_voice_recording(&args.file_hash, &args.voice_path, args.key_offset)
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::internal)?;
+            Ok(val)
+        }
+        "score_voice_stream_chunk" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                file_hash: String,
+                pcm_f32: Vec<f32>,
+                sample_rate: u32,
+                start_sec: f64,
+                #[serde(default)]
+                key_offset: i32,
+            }
+            let args: Args = deserialize(payload)?;
+            let val = tokio::task::spawn_blocking(move || {
+                app_core::score_voice_stream_chunk(
+                    &args.file_hash,
+                    args.pcm_f32,
+                    args.sample_rate,
+                    args.start_sec,
+                    args.key_offset,
+                )
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::internal)?;
+            Ok(val)
+        }
+        "list_karaoke_models" => {
+            let val = tokio::task::spawn_blocking(app_core::list_karaoke_models)
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(ApiError::internal)?;
+            Ok(val)
+        }
+        "download_karaoke_model" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                model_id: String,
+            }
+            let args: Args = deserialize(payload)?;
+            let val = tokio::task::spawn_blocking(move || {
+                app_core::download_karaoke_model(&args.model_id)
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::internal)?;
+            Ok(val)
         }
         "get_audio_paths" => {
             let args: FileHashArgs = deserialize(payload)?;
@@ -1146,8 +1309,16 @@ struct SaveConfigArgs {
 
 fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     let SaveConfigArgs { mut config } = deserialize(payload)?;
+    let _guard = remote_admin::SETTINGS_LOCK.lock()
+        .map_err(|_| ApiError::internal("Settings unavailable"))?;
     let current = AppConfig::load();
+    // Shared display selectors use focused settings patches. Stale full-config
+    // saves from another playback surface must not revert that change.
+    config.background_fit = current.background_fit;
+    config.lyrics_chinese_script = current.lyrics_chinese_script;
     let was_auto_analyze = current.auto_analyze();
+    // Tool executables are configured only through the dedicated host-only command.
+    config.tool_paths = current.tool_paths.clone();
     config.desktop_window = current.desktop_window;
     config.playback_window = current.playback_window;
     config.save();
@@ -1157,6 +1328,7 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
             filters: Box::new(app_core::LibraryMenuFilters::default()),
         });
     }
+    events.emit("remote-admin-settings-changed", &());
     serde_json::to_value(config).map_err(serde_err)
 }
 
@@ -1164,6 +1336,49 @@ fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
 struct AddCustomBackgroundUrlArgs {
     name: String,
     url: String,
+}
+
+// Only expose labels, IDs and the selected background to phones, never AppConfig
+// (which can include library credentials and local paths).
+fn remote_backgrounds(config: &AppConfig) -> Value {
+    let backgrounds: Vec<Value> = config
+        .custom_backgrounds
+        .iter()
+        .map(|background| {
+            json!({
+                "id": background.id,
+                "name": background.name,
+                "kind": background.background_type,
+            })
+        })
+        .collect();
+    let temporary = app_core::temporary_background().map(|b| json!({"id": b.id, "name": b.name, "kind": b.background_type}));
+    json!({ "backgrounds": backgrounds, "selected": config.last_background, "temporary": temporary })
+}
+
+fn select_remote_background_cmd(events: EventEmitter, payload: Value) -> CmdResult {
+    let selection: app_core::BackgroundSelection = deserialize(payload)?;
+    let mut config = AppConfig::load();
+    let valid = match &selection {
+        app_core::BackgroundSelection::BuiltInShader { id } => [
+            "plasma", "waves", "nebula", "starfield", "sonar", "voronoi", "vortex",
+            "metaballs", "spectrum", "oscilloscope", "pitch-guide",
+        ].contains(&id.as_str()),
+        app_core::BackgroundSelection::Pixabay => true,
+        app_core::BackgroundSelection::Custom { id } => config
+            .custom_backgrounds
+            .iter()
+            .any(|background| background.id == *id),
+    };
+    if !valid {
+        return Err(ApiError::bad_request("background not found"));
+    }
+    app_core::clear_temporary_background().map_err(ApiError::bad_request)?;
+    config.last_background = Some(selection.clone());
+    config.save();
+    events.emit("remote-background-selected", &selection);
+    events.emit("temporary-background-changed", &());
+    Ok(remote_backgrounds(&config))
 }
 
 fn add_custom_background_url_cmd(payload: Value) -> CmdResult {
@@ -1264,6 +1479,21 @@ fn fetch_pixabay_videos_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     Ok(json!(cached))
 }
 
+#[cfg(test)]
+mod room_permission_tests {
+    use super::user_command_allowed;
+
+    #[test]
+    fn users_have_only_queue_and_read_commands() {
+        assert!(user_command_allowed("add_playback_queue_entry"));
+        assert!(user_command_allowed("remove_playback_queue_entry"));
+        assert!(user_command_allowed("load_playback_progress"));
+        assert!(user_command_allowed("search_online_videos"));
+        for command in ["clear_playback_queue", "move_playback_queue_entry", "request_playback_control", "reserve_playback_song", "renew_playback_song", "release_playback_song", "load_remote_admin_settings", "patch_remote_admin_settings", "remove_remote_background", "enqueue", "cancel_analysis", "reanalyze_full", "save_lyrics", "trigger_scan", "create_profile", "delete_profile", "save_config", "select_remote_background", "load_config", "import_online_song", "online_auth_get_overview", "online_auth_set_browser", "online_auth_import_cookies_text", "online_auth_bilibili_qr_start", "ensure_tool", "set_tool_override_path"] {
+            assert!(!user_command_allowed(command));
+        }
+    }
+}
 fn default_true() -> bool {
     true
 }
@@ -1293,6 +1523,7 @@ fn map_online_import_error(error: app_core::OnlineImportError) -> ApiError {
         | OnlineImportError::AlreadyImporting(_) => ApiError::bad_request(message),
         OnlineImportError::ToolMissing { .. }
         | OnlineImportError::NetworkOrTimeout(_)
+        | OnlineImportError::BilibiliMediaHttpRejected { .. }
         | OnlineImportError::DownloadFailed(_)
         | OnlineImportError::Io(_) => ApiError::internal(message),
     }
@@ -1307,7 +1538,10 @@ async fn import_online_song_cmd(state: CommandState, payload: Value) -> CmdResul
     }
     let args: Args = deserialize(payload)?;
     let runtime = state.runtime.clone();
+    let permit = state.online_queue.imports.clone().acquire_owned().await
+        .map_err(|_| ApiError::internal("Online downloads unavailable"))?;
     let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         app_core::import_online_song(&args.url, args.auto_analyze, |progress| {
             runtime.emit(
                 "online-import-progress",
@@ -1495,3 +1729,4 @@ fn online_auth_bilibili_qr_cancel_cmd(payload: Value) -> CmdResult {
     let cancelled = app_core::online_auth::cancel_bilibili_qr_login(&args.session_id);
     Ok(json!({ "cancelled": cancelled }))
 }
+

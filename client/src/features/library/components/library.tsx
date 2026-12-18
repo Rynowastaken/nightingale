@@ -1,3 +1,4 @@
+import type { AnalysisProgressSnapshot } from '@/types/AnalysisProgressSnapshot';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { PlaybackQueueEntry } from '@/bridge/playback-queue';
@@ -7,6 +8,7 @@ import { useSearch } from '@/features/menu/hooks/use-search';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 import { QueueSidebar } from '@/features/playback-queue/components/queue-sidebar';
 import { usePlaybackQueueQuery } from '@/features/playback-queue/use-playback-queue';
+import { OnlineSearchResults, isVideoLink, type SearchSource } from '@/features/sources/components/online-search';
 import { Separator } from '@/shared/components/ui/separator';
 import { useConfig } from '@/shared/config/use-config';
 import { useConfigMutation } from '@/shared/config/use-config-mutation';
@@ -52,6 +54,7 @@ type SongSidePanelProps = {
   playbackQueue: PlaybackQueueEntry[];
   song: Song | null;
   queueEntries?: Record<string, QueuedStatus>;
+  progressEntries?: Record<string, AnalysisProgressSnapshot>;
   onCloseQueue: () => void;
   onCloseSong: () => void;
 };
@@ -61,6 +64,7 @@ function SongSidePanel({
   playbackQueue,
   song,
   queueEntries,
+  progressEntries,
   onCloseQueue,
   onCloseSong,
 }: SongSidePanelProps) {
@@ -73,6 +77,7 @@ function SongSidePanel({
         key={songKey(song)}
         song={song}
         queueStatus={queueEntries?.[song.file_hash]}
+        analysisProgress={progressEntries?.[song.file_hash]}
         onClose={onCloseSong}
       />
     );
@@ -90,8 +95,11 @@ export const Library = () => {
   const { search } = useSearch();
   const { artist, album, playlist, folder, query, status, transcript_source, source_id } =
     useLibraryFilter();
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } = useSongs();
   const [queueOpen, setQueueOpen] = useState(false);
+  const [searchSource, setSearchSource] = useState<SearchSource>('library');
+  const [onlineQuery, setOnlineQuery] = useState('');
+  const onlineMode = searchSource !== 'library' || isVideoLink(search);
+  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } = useSongs(!onlineMode);
   const view: SongListView = config?.song_list_view === 'grid' ? 'grid' : 'table';
   const sort = songListSort(config);
   const songs = useMemo(() => data?.pages.flatMap((page) => page.processed) ?? [], [data]);
@@ -124,12 +132,13 @@ export const Library = () => {
   }, [filterKey, resetScroll, setFocus]);
 
   useEffect(() => {
-    actionsRef.current.songCount = songs.length;
-  }, [songs.length, actionsRef]);
+    actionsRef.current.songCount = onlineMode ? 0 : songs.length;
+  }, [songs.length, actionsRef, onlineMode]);
 
   useEffect(() => {
     const actions = actionsRef.current;
     actions.onConfirmSong = (index: number) => {
+      if (onlineMode) return;
       const song = songsRef.current.at(index);
       if (!song) {
         return;
@@ -141,7 +150,7 @@ export const Library = () => {
     return () => {
       actions.onConfirmSong = null;
     };
-  }, [actionsRef, setSelectedSong, songsRef]);
+  }, [actionsRef, setSelectedSong, songsRef, onlineMode]);
 
   useEffect(() => {
     const element = sentinelRef.current;
@@ -160,7 +169,7 @@ export const Library = () => {
 
     observer.observe(element);
     return () => observer.disconnect();
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+  }, [fetchNextPage, hasNextPage, isFetchingNextPage, onlineMode]);
 
   const isSongListActive = focus.active && focus.panel === 'songList';
   const hasActiveFilter = hasFilters([
@@ -192,6 +201,7 @@ export const Library = () => {
   const getItemProps = (song: (typeof songs)[number], index: number): SongItemProps => ({
     song,
     queueStatus: queue?.entries[song.file_hash],
+    analysisProgress: queue?.progress?.[song.file_hash],
     index,
     isSelected: selectedKey === songKey(song),
     isFocused: isSongListActive && !focus.actionsFocused && focus.songIndex === index,
@@ -207,6 +217,9 @@ export const Library = () => {
         )}
       >
         <LibraryToolbar
+          searchSource={searchSource}
+          onSearchSourceChange={(source) => { setSearchSource(source); setOnlineQuery(''); setSelectedSong(null); }}
+          onSubmitOnlineSearch={setOnlineQuery}
           view={view}
           queueCount={playbackQueue.length}
           isSavingView={isSavingConfig}
@@ -215,7 +228,12 @@ export const Library = () => {
         />
         <Separator />
         <LibraryProgress />
-        <SongList
+        {onlineMode ? <OnlineSearchResults
+          platform={searchSource === 'library' ? 'youtube' : searchSource}
+          query={onlineQuery}
+          url={isVideoLink(search) ? search.trim() : undefined}
+          queue={false}
+        /> : <SongList
           songs={songs}
           view={view}
           sort={sort}
@@ -226,7 +244,7 @@ export const Library = () => {
           setScrollContainer={setScrollContainer}
           sentinelRef={sentinelRef}
           onSort={sortSongs}
-        />
+        />}
       </main>
 
       <SongSidePanel
@@ -234,9 +252,11 @@ export const Library = () => {
         playbackQueue={playbackQueue}
         song={currentSelectedSong}
         queueEntries={queue?.entries}
+        progressEntries={queue?.progress}
         onCloseQueue={() => setQueueOpen(false)}
         onCloseSong={() => setSelectedSong(null)}
       />
     </div>
   );
 };
+

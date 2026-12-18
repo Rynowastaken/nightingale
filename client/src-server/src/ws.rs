@@ -4,6 +4,7 @@ use axum::{
         State,
     },
     response::IntoResponse,
+    Extension,
 };
 use futures_util::{sink::SinkExt, stream::StreamExt};
 use serde::{Deserialize, Serialize};
@@ -14,12 +15,14 @@ use crate::state::AppState;
 
 pub(crate) async fn handle_upgrade(
     State(state): State<AppState>,
+    Extension(principal): Extension<crate::remote::Principal>,
     upgrade: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    upgrade.on_upgrade(move |socket| run(state, socket))
+    upgrade.on_upgrade(move |socket| run(state, socket, principal))
 }
 
-async fn run(state: AppState, socket: WebSocket) {
+async fn run(state: AppState, socket: WebSocket, principal: crate::remote::Principal) {
+    let guest = principal.role == crate::remote::RoomRole::Guest;
     let client_id = next_client_id();
     tracing::debug!(%client_id, "ws connected");
 
@@ -28,6 +31,7 @@ async fn run(state: AppState, socket: WebSocket) {
 
     // Snapshot the current jukebox state so the new client doesn't have to
     // wait for the next mutation to render its UI.
+    if !guest {
     if let Ok(text) = serde_json::to_string(&EventEnvelope {
         r#type: "jukebox".to_string(),
         payload: serde_json::to_value(state.jukebox.snapshot().await)
@@ -35,13 +39,20 @@ async fn run(state: AppState, socket: WebSocket) {
     }) {
         let _ = sender.send(Message::Text(text)).await;
     }
+    }
 
     let outbound = {
         let mut sender = sender;
+        let auth = state.auth.clone();
+        let principal = principal.clone();
         async move {
             loop {
                 match events.recv().await {
                     Ok(envelope) => {
+                        if !auth.valid(&principal) { break; }
+                        if guest && !matches!(envelope.r#type.as_str(), "playback-queue-changed" | "playback-status-changed" | "playback-progress-changed") {
+                            continue;
+                        }
                         let Ok(text) = serde_json::to_string(&envelope) else {
                             continue;
                         };
@@ -65,8 +76,11 @@ async fn run(state: AppState, socket: WebSocket) {
         async move {
             while let Some(msg) = receiver.next().await {
                 let Ok(msg) = msg else { break };
+                if !state.auth.valid(&principal) { break; }
                 if let Message::Text(text) = msg {
-                    handle_client_message(&state, client_id, &text).await;
+                    if !guest {
+                        handle_client_message(&state, client_id, &text).await;
+                    }
                 } else if let Message::Close(_) = msg {
                     break;
                 }

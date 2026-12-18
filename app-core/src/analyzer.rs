@@ -4,7 +4,7 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{LazyLock, Mutex, MutexGuard, Once, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -15,7 +15,7 @@ use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
-use crate::lyrics::{fetch_lrclib_lyrics, write_lyrics_file};
+use crate::lyrics::{fetch_automatic_lyrics, write_lyrics_file};
 use crate::song::{Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta};
 use crate::source::{remote_media_path, source_for_song};
 
@@ -29,15 +29,276 @@ pub enum QueuedStatus {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisJobState {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AnalysisProgressSnapshot {
+    pub file_hash: String,
+    pub status: AnalysisJobState,
+    pub overall_pct: Option<u32>,
+    pub stage: Option<String>,
+    pub stage_label: Option<String>,
+    pub stage_status: Option<String>,
+    pub stage_pct: Option<f64>,
+    pub indeterminate: bool,
+    #[ts(type = "number | null")]
+    pub items_done: Option<u64>,
+    #[ts(type = "number | null")]
+    pub items_total: Option<u64>,
+    pub substage: Option<String>,
+    pub model_id: Option<String>,
+    pub model_name: Option<String>,
+    #[ts(type = "number | null")]
+    pub downloaded_bytes: Option<u64>,
+    #[ts(type = "number | null")]
+    pub total_bytes: Option<u64>,
+    pub speed_bps: Option<f64>,
+    pub eta_seconds: Option<f64>,
+    pub message: String,
+    #[ts(type = "number | null")]
+    pub started_at_ms: Option<u64>,
+    #[ts(type = "number")]
+    pub updated_at_ms: u64,
+    #[ts(type = "number")]
+    pub elapsed_ms: u64,
+    pub heartbeat: bool,
+    pub error: Option<String>,
+    pub error_stage: Option<String>,
+    pub error_model: Option<String>,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl AnalysisProgressSnapshot {
+    pub fn queued(file_hash: &str) -> Self {
+        let now = now_epoch_ms();
+        Self {
+            file_hash: file_hash.to_string(),
+            status: AnalysisJobState::Queued,
+            overall_pct: None,
+            stage: None,
+            stage_label: None,
+            stage_status: Some("queued".to_string()),
+            stage_pct: None,
+            indeterminate: false,
+            items_done: None,
+            items_total: None,
+            substage: None,
+            model_id: None,
+            model_name: None,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed_bps: None,
+            eta_seconds: None,
+            message: String::new(),
+            started_at_ms: None,
+            updated_at_ms: now,
+            elapsed_ms: 0,
+            heartbeat: false,
+            error: None,
+            error_stage: None,
+            error_model: None,
+        }
+    }
+
+    pub fn running_initial(file_hash: &str) -> Self {
+        let now = now_epoch_ms();
+        Self {
+            file_hash: file_hash.to_string(),
+            status: AnalysisJobState::Running,
+            overall_pct: None,
+            stage: Some("initializing".to_string()),
+            stage_label: Some("Initializing".to_string()),
+            stage_status: Some("running".to_string()),
+            stage_pct: None,
+            indeterminate: true,
+            items_done: None,
+            items_total: None,
+            substage: Some("processing".to_string()),
+            model_id: None,
+            model_name: None,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed_bps: None,
+            eta_seconds: None,
+            message: "Starting analysis...".to_string(),
+            started_at_ms: Some(now),
+            updated_at_ms: now,
+            elapsed_ms: 0,
+            heartbeat: false,
+            error: None,
+            error_stage: None,
+            error_model: None,
+        }
+    }
+
+    pub fn failed(
+        file_hash: &str,
+        error: String,
+        error_stage: Option<String>,
+        error_model: Option<String>,
+        previous: Option<&AnalysisProgressSnapshot>,
+    ) -> Self {
+        let now = now_epoch_ms();
+        let started_at_ms = previous.and_then(|p| p.started_at_ms);
+        let elapsed_ms = started_at_ms.map(|s| now.saturating_sub(s)).unwrap_or(0);
+        let stage = error_stage.clone().or_else(|| previous.and_then(|p| p.stage.clone()));
+        let stage_label = previous.and_then(|p| p.stage_label.clone()).or_else(|| stage.clone());
+        let model_name = error_model.clone().or_else(|| previous.and_then(|p| p.model_name.clone()));
+        Self {
+            file_hash: file_hash.to_string(),
+            status: AnalysisJobState::Failed,
+            overall_pct: previous.and_then(|p| p.overall_pct),
+            stage,
+            stage_label,
+            stage_status: Some("failed".to_string()),
+            stage_pct: previous.and_then(|p| p.stage_pct),
+            indeterminate: false,
+            items_done: previous.and_then(|p| p.items_done),
+            items_total: previous.and_then(|p| p.items_total),
+            substage: previous.and_then(|p| p.substage.clone()),
+            model_id: previous.and_then(|p| p.model_id.clone()),
+            model_name: model_name.clone(),
+            downloaded_bytes: previous.and_then(|p| p.downloaded_bytes),
+            total_bytes: previous.and_then(|p| p.total_bytes),
+            speed_bps: None,
+            eta_seconds: None,
+            message: error.clone(),
+            started_at_ms,
+            updated_at_ms: now,
+            elapsed_ms,
+            heartbeat: false,
+            error: Some(error),
+            error_stage: error_stage.or_else(|| previous.and_then(|p| p.stage.clone())),
+            error_model: model_name,
+        }
+    }
+
+    pub fn cancelled(file_hash: &str, previous: Option<&AnalysisProgressSnapshot>) -> Self {
+        let now = now_epoch_ms();
+        let started_at_ms = previous.and_then(|p| p.started_at_ms);
+        let elapsed_ms = started_at_ms.map(|s| now.saturating_sub(s)).unwrap_or(0);
+        Self {
+            file_hash: file_hash.to_string(),
+            status: AnalysisJobState::Cancelled,
+            overall_pct: previous.and_then(|p| p.overall_pct),
+            stage: previous.and_then(|p| p.stage.clone()),
+            stage_label: previous.and_then(|p| p.stage_label.clone()),
+            stage_status: Some("cancelled".to_string()),
+            stage_pct: previous.and_then(|p| p.stage_pct),
+            indeterminate: false,
+            items_done: previous.and_then(|p| p.items_done),
+            items_total: previous.and_then(|p| p.items_total),
+            substage: previous.and_then(|p| p.substage.clone()),
+            model_id: previous.and_then(|p| p.model_id.clone()),
+            model_name: previous.and_then(|p| p.model_name.clone()),
+            downloaded_bytes: previous.and_then(|p| p.downloaded_bytes),
+            total_bytes: previous.and_then(|p| p.total_bytes),
+            speed_bps: None,
+            eta_seconds: None,
+            message: "Analysis cancelled".to_string(),
+            started_at_ms,
+            updated_at_ms: now,
+            elapsed_ms,
+            heartbeat: false,
+            error: None,
+            error_stage: None,
+            error_model: None,
+        }
+    }
+
+    pub fn completed(file_hash: &str, previous: Option<&AnalysisProgressSnapshot>) -> Self {
+        let now = now_epoch_ms();
+        let started_at_ms = previous.and_then(|p| p.started_at_ms);
+        let elapsed_ms = started_at_ms.map(|s| now.saturating_sub(s)).unwrap_or(0);
+        Self {
+            file_hash: file_hash.to_string(),
+            status: AnalysisJobState::Completed,
+            overall_pct: Some(100),
+            stage: Some("finalizing".to_string()),
+            stage_label: Some("Finalizing".to_string()),
+            stage_status: Some("completed".to_string()),
+            stage_pct: Some(100.0),
+            indeterminate: false,
+            items_done: None,
+            items_total: None,
+            substage: None,
+            model_id: None,
+            model_name: None,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed_bps: None,
+            eta_seconds: None,
+            message: "Analysis complete".to_string(),
+            started_at_ms,
+            updated_at_ms: now,
+            elapsed_ms,
+            heartbeat: false,
+            error: None,
+            error_stage: None,
+            error_model: None,
+        }
+    }
+}
+
+type AnalysisProgressListener = Box<dyn Fn(AnalysisProgressSnapshot) + Send + Sync>;
+
+static ANALYSIS_PROGRESS: LazyLock<Mutex<HashMap<String, AnalysisProgressSnapshot>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static ANALYSIS_PROGRESS_LISTENERS: LazyLock<Mutex<Vec<AnalysisProgressListener>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+pub fn register_analysis_progress_listener(
+    listener: impl Fn(AnalysisProgressSnapshot) + Send + Sync + 'static,
+) {
+    lock_unpoisoned(&ANALYSIS_PROGRESS_LISTENERS).push(Box::new(listener));
+}
+
+pub fn get_analysis_progress() -> HashMap<String, AnalysisProgressSnapshot> {
+    lock_unpoisoned(&ANALYSIS_PROGRESS).clone()
+}
+
+fn publish_progress_snapshot(snapshot: AnalysisProgressSnapshot) {
+    {
+        let mut map = lock_unpoisoned(&ANALYSIS_PROGRESS);
+        map.insert(snapshot.file_hash.clone(), snapshot.clone());
+    }
+    let listeners = lock_unpoisoned(&ANALYSIS_PROGRESS_LISTENERS);
+    for listener in listeners.iter() {
+        listener(snapshot.clone());
+    }
+}
+
+fn previous_progress_snapshot(file_hash: &str) -> Option<AnalysisProgressSnapshot> {
+    lock_unpoisoned(&ANALYSIS_PROGRESS).get(file_hash).cloned()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
 #[ts(export)]
 pub struct AnalysisQueue {
     pub entries: HashMap<String, QueuedStatus>,
+    #[serde(default)]
+    pub progress: HashMap<String, AnalysisProgressSnapshot>,
 }
 
 impl AnalysisQueue {
     pub fn load() -> Self {
-        let entries = library_db::analysis_queue_load_rows()
+        let entries: HashMap<String, QueuedStatus> = library_db::analysis_queue_load_rows()
             .map(|rows| {
                 rows.into_iter()
                     .map(|(h, st, pct, msg)| {
@@ -52,7 +313,23 @@ impl AnalysisQueue {
                     .collect()
             })
             .unwrap_or_default();
-        Self { entries }
+        let mut progress = get_analysis_progress();
+        // Ensure any DB-persisted entry (e.g. after server restart) also has a snapshot.
+        for (hash, status) in &entries {
+            progress.entry(hash.clone()).or_insert_with(|| match status {
+                QueuedStatus::Queued => AnalysisProgressSnapshot::queued(hash),
+                QueuedStatus::Analyzing(pct) => {
+                    let mut snap = AnalysisProgressSnapshot::running_initial(hash);
+                    snap.overall_pct = Some(*pct as u32);
+                    snap.indeterminate = *pct == 0;
+                    snap
+                }
+                QueuedStatus::Failed(msg) => {
+                    AnalysisProgressSnapshot::failed(hash, msg.clone(), None, None, None)
+                }
+            });
+        }
+        Self { entries, progress }
     }
 
     pub fn save(&self) {
@@ -410,6 +687,15 @@ pub(crate) fn mark_stems_only(file_hash: &str) {
     lock_unpoisoned(&STEMS_ONLY).insert(file_hash.to_string());
 }
 
+/// Prevent deletion while this hash is queued or actively being analyzed.
+pub(crate) fn with_idle_song<T>(hash: &str, action: impl FnOnce() -> T) -> Option<T> {
+    let state = lock_unpoisoned(&ANALYZER);
+    if state.active_hash.as_deref() == Some(hash) || state.queue.iter().any(|queued| queued == hash) {
+        return None;
+    }
+    Some(action())
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 fn update_queue_status(file_hash: &str, status: QueuedStatus) {
@@ -558,6 +844,7 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
 
     for hash in &newly_queued {
         let _ = library_db::analysis_queue_upsert_row(hash, "queued", None, None);
+        publish_progress_snapshot(AnalysisProgressSnapshot::queued(hash));
     }
 
     if should_start {
@@ -625,13 +912,42 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         remove_from_queue(hash);
         lock_unpoisoned(&FORCE_TRANSCRIBE).remove(hash);
         lock_unpoisoned(&STEMS_ONLY).remove(hash);
+        let prev = previous_progress_snapshot(hash);
+        publish_progress_snapshot(AnalysisProgressSnapshot::cancelled(hash, prev.as_ref()));
     }
 
-    if interrupt && let Some(stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref() {
-        let _ = stream.shutdown(Shutdown::Both);
+    if interrupt && let Some(mut stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref().and_then(|s| s.try_clone().ok()) {
+        for hash in &affected {
+            let cancel_cmd = serde_json::json!({ "type": "cancel", "hash": hash });
+            if let Ok(line) = serde_json::to_string(&cancel_cmd) {
+                let _ = stream.write_all(line.as_bytes());
+                let _ = stream.write_all(b"\n");
+                let _ = stream.flush();
+            }
+        }
+        // Give the Python worker a brief window to abort cleanly and unlink .part files
+        // before shutting down the socket if it is blocked inside native C/CUDA code.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(350));
+            let still_cancelled = !lock_unpoisoned(&ANALYZER).cancelled.is_empty();
+            if still_cancelled {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        });
     }
 
     Ok(affected.len())
+}
+
+/// Clear previous error/cancelled state and re-enqueue the targeted song(s) for analysis.
+pub fn retry_analysis(target: SongTarget) -> Result<usize, String> {
+    let hashes = resolve_target(target, library_db::iter_file_hashes_filtered_not_analyzed)?;
+    for hash in &hashes {
+        remove_from_queue(hash);
+        lock_unpoisoned(&ANALYZER).cancelled.remove(hash);
+        lock_unpoisoned(&ANALYSIS_PROGRESS).remove(hash);
+    }
+    Ok(enqueue_hashes(hashes, false))
 }
 
 pub fn shutdown_server() {
@@ -887,10 +1203,16 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         Err(e) => {
             if !discard_cancelled_job(initial_hash, initial_hash) {
                 warn!("[analyzer] Failed to prepare audio for analysis: {e}");
-                update_queue_status(
+                let err_msg = format!("audio prep failed: {e}");
+                update_queue_status(initial_hash, QueuedStatus::Failed(err_msg.clone()));
+                let prev = previous_progress_snapshot(initial_hash);
+                publish_progress_snapshot(AnalysisProgressSnapshot::failed(
                     initial_hash,
-                    QueuedStatus::Failed(format!("audio prep failed: {e}")),
-                );
+                    err_msg,
+                    Some("initializing".to_string()),
+                    None,
+                    prev.as_ref(),
+                ));
             }
             return;
         }
@@ -908,6 +1230,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     );
 
     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+    publish_progress_snapshot(AnalysisProgressSnapshot::running_initial(file_hash));
 
     // Stems-only: keep the LRC-provided transcript and just separate stems.
     // The intent may have been keyed by the pre-rekey hash for remote songs.
@@ -925,11 +1248,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     }
 
     let config = AppConfig::load();
-    let skip_lrclib = stems_only || lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
-    let lyrics_path = if skip_lrclib {
+    let skip_automatic_lyrics = stems_only || lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
+    let lyrics_path = if skip_automatic_lyrics {
         None
     } else {
-        fetch_lrclib_lyrics(&song, cache)
+        fetch_automatic_lyrics(&song, cache)
     };
 
     let mut cmd_json = serde_json::json!({
@@ -941,7 +1264,10 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "beam_size": config.beam_size(),
         "batch_size": config.batch_size(),
         "separator": config.separator(),
+        "backing_vocals_in_karaoke": config.backing_vocals_in_karaoke(),
+        "rmvpe_pitch_enabled": config.rmvpe_pitch_enabled(),
         "engine": config.asr_engine(),
+        "asr_verify_lyrics": config.asr_verify_lyrics(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
     });
@@ -1029,7 +1355,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                 *guard = None;
                 return;
             }
-            Ok(SongResult::Oom(msg)) => {
+            Ok(SongResult::Oom { msg, error_stage, error_model }) => {
                 warn!("[analyzer] CUDA OOM, killing server to free GPU memory");
                 *guard = None;
 
@@ -1037,13 +1363,30 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     retried = true;
                     info!("[analyzer] Respawning server and retrying with clean GPU");
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+                    publish_progress_snapshot(AnalysisProgressSnapshot::running_initial(file_hash));
                     continue;
                 }
-                update_queue_status(file_hash, QueuedStatus::Failed(msg));
+                update_queue_status(file_hash, QueuedStatus::Failed(msg.clone()));
+                let prev = previous_progress_snapshot(file_hash);
+                publish_progress_snapshot(AnalysisProgressSnapshot::failed(
+                    file_hash,
+                    msg,
+                    error_stage,
+                    error_model,
+                    prev.as_ref(),
+                ));
                 return;
             }
-            Ok(SongResult::Error(msg)) => {
-                update_queue_status(file_hash, QueuedStatus::Failed(msg));
+            Ok(SongResult::Error { msg, error_stage, error_model }) => {
+                update_queue_status(file_hash, QueuedStatus::Failed(msg.clone()));
+                let prev = previous_progress_snapshot(file_hash);
+                publish_progress_snapshot(AnalysisProgressSnapshot::failed(
+                    file_hash,
+                    msg,
+                    error_stage,
+                    error_model,
+                    prev.as_ref(),
+                ));
                 return;
             }
             Err(e) => {
@@ -1059,12 +1402,19 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     retried = true;
                     info!("[analyzer] Respawning server and retrying");
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+                    publish_progress_snapshot(AnalysisProgressSnapshot::running_initial(file_hash));
                     continue;
                 }
-                update_queue_status(
+                let err_msg = format!("Server crashed: {e}");
+                update_queue_status(file_hash, QueuedStatus::Failed(err_msg.clone()));
+                let prev = previous_progress_snapshot(file_hash);
+                publish_progress_snapshot(AnalysisProgressSnapshot::failed(
                     file_hash,
-                    QueuedStatus::Failed(format!("Server crashed: {e}")),
-                );
+                    err_msg,
+                    None,
+                    None,
+                    prev.as_ref(),
+                ));
                 return;
             }
         }
@@ -1086,12 +1436,20 @@ fn finalize_song(file_hash: &str, cache: &CacheDir) {
             meta.key,
             Some(meta.tempo),
         );
+        let prev = previous_progress_snapshot(file_hash);
+        publish_progress_snapshot(AnalysisProgressSnapshot::completed(file_hash, prev.as_ref()));
         info!("[analyzer] Analysis complete for {file_hash}");
     } else {
-        update_queue_status(
+        let err_msg = "Transcript file not found after analysis".to_string();
+        update_queue_status(file_hash, QueuedStatus::Failed(err_msg.clone()));
+        let prev = previous_progress_snapshot(file_hash);
+        publish_progress_snapshot(AnalysisProgressSnapshot::failed(
             file_hash,
-            QueuedStatus::Failed("Transcript file not found after analysis".into()),
-        );
+            err_msg,
+            Some("finalizing".to_string()),
+            None,
+            prev.as_ref(),
+        ));
     }
 }
 
@@ -1199,7 +1557,7 @@ fn run_key_pass(
             Ok(SongResult::Cancelled) => {
                 return Err(NightingaleError::Other("key detection cancelled".into()));
             }
-            Ok(SongResult::Oom(_)) | Err(_) => {
+            Ok(SongResult::Oom { .. }) | Err(_) => {
                 *guard = None;
                 if !retried {
                     retried = true;
@@ -1207,7 +1565,7 @@ fn run_key_pass(
                 }
                 return Err(NightingaleError::Other("key detection failed".into()));
             }
-            Ok(SongResult::Error(msg)) => {
+            Ok(SongResult::Error { msg, .. }) => {
                 return Err(NightingaleError::Other(msg));
             }
         }
@@ -1276,24 +1634,82 @@ fn prepare_audio_for_analysis(
 enum SongResult {
     Done,
     Cancelled,
-    Oom(String),
-    Error(String),
+    Oom {
+        msg: String,
+        error_stage: Option<String>,
+        error_model: Option<String>,
+    },
+    Error {
+        msg: String,
+        error_stage: Option<String>,
+        error_model: Option<String>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ServerEvent {
     Progress {
-        pct: u32,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        pct: Option<u32>,
         #[serde(default)]
         msg: String,
+        #[serde(default)]
+        stage: Option<String>,
+        #[serde(default)]
+        stage_label: Option<String>,
+        #[serde(default)]
+        stage_status: Option<String>,
+        #[serde(default)]
+        stage_pct: Option<f64>,
+        #[serde(default)]
+        indeterminate: bool,
+        #[serde(default)]
+        items_done: Option<u64>,
+        #[serde(default)]
+        items_total: Option<u64>,
+        #[serde(default)]
+        substage: Option<String>,
+        #[serde(default)]
+        model_id: Option<String>,
+        #[serde(default)]
+        model_name: Option<String>,
+        #[serde(default)]
+        downloaded_bytes: Option<u64>,
+        #[serde(default)]
+        total_bytes: Option<u64>,
+        #[serde(default)]
+        speed_bps: Option<f64>,
+        #[serde(default)]
+        eta_seconds: Option<f64>,
+        #[serde(default)]
+        started_at_ms: Option<u64>,
+        #[serde(default)]
+        updated_at_ms: Option<u64>,
+        #[serde(default)]
+        elapsed_ms: Option<u64>,
+        #[serde(default)]
+        heartbeat: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        error_stage: Option<String>,
+        #[serde(default)]
+        error_model: Option<String>,
     },
     Done,
+    Cancelled,
     Error {
         #[serde(default)]
         kind: Option<String>,
         #[serde(default)]
         msg: String,
+        #[serde(default)]
+        error_stage: Option<String>,
+        #[serde(default)]
+        error_model: Option<String>,
     },
     #[serde(other)]
     Unknown,
@@ -1348,29 +1764,423 @@ fn send_and_monitor(
         };
 
         match event {
-            ServerEvent::Progress { pct, msg } => {
-                if !msg.is_empty() {
-                    info!("[analyzer] progress {pct}% {msg}");
+            ServerEvent::Progress {
+                status,
+                pct,
+                msg,
+                stage,
+                stage_label,
+                stage_status,
+                stage_pct,
+                indeterminate,
+                items_done,
+                items_total,
+                substage,
+                model_id,
+                model_name,
+                downloaded_bytes,
+                total_bytes,
+                speed_bps,
+                eta_seconds,
+                started_at_ms,
+                updated_at_ms,
+                elapsed_ms,
+                heartbeat,
+                error,
+                error_stage,
+                error_model,
+            } => {
+                if !heartbeat && !msg.is_empty() {
+                    match pct {
+                        Some(p) => info!("[analyzer] progress {p}% {msg}"),
+                        None => info!("[analyzer] progress (indeterminate) {msg}"),
+                    }
                 }
                 if let Some(hash) = progress_hash {
-                    update_queue_status(hash, QueuedStatus::Analyzing(pct as usize));
+                    if let Some(p) = pct {
+                        update_queue_status(hash, QueuedStatus::Analyzing(p as usize));
+                    }
+                    let prev = previous_progress_snapshot(hash);
+                    let now = updated_at_ms.unwrap_or_else(now_epoch_ms);
+                    let resolved_started = started_at_ms
+                        .or_else(|| prev.as_ref().and_then(|p| p.started_at_ms))
+                        .or(Some(now));
+                    let resolved_elapsed = elapsed_ms.unwrap_or_else(|| {
+                        resolved_started
+                            .map(|s| now.saturating_sub(s))
+                            .unwrap_or(0)
+                    });
+                    let job_state = match status.as_deref() {
+                        Some("queued") => AnalysisJobState::Queued,
+                        Some("completed") => AnalysisJobState::Completed,
+                        Some("failed") => AnalysisJobState::Failed,
+                        Some("cancelled") => AnalysisJobState::Cancelled,
+                        _ => AnalysisJobState::Running,
+                    };
+                    publish_progress_snapshot(AnalysisProgressSnapshot {
+                        file_hash: hash.to_string(),
+                        status: job_state,
+                        overall_pct: pct,
+                        stage,
+                        stage_label,
+                        stage_status,
+                        stage_pct,
+                        indeterminate,
+                        items_done,
+                        items_total,
+                        substage,
+                        model_id,
+                        model_name,
+                        downloaded_bytes,
+                        total_bytes,
+                        speed_bps,
+                        eta_seconds,
+                        message: msg,
+                        started_at_ms: resolved_started,
+                        updated_at_ms: now,
+                        elapsed_ms: resolved_elapsed,
+                        heartbeat,
+                        error,
+                        error_stage,
+                        error_model,
+                    });
                 }
             }
             ServerEvent::Done => return Ok(SongResult::Done),
-            ServerEvent::Error { kind, msg } => {
+            ServerEvent::Cancelled => return Ok(SongResult::Cancelled),
+            ServerEvent::Error {
+                kind,
+                msg,
+                error_stage,
+                error_model,
+            } => {
                 let msg = if msg.is_empty() {
                     "Unknown error".to_string()
                 } else {
                     msg
                 };
                 if kind.as_deref() == Some("oom") {
-                    return Ok(SongResult::Oom(msg));
+                    return Ok(SongResult::Oom {
+                        msg,
+                        error_stage,
+                        error_model,
+                    });
                 }
-                return Ok(SongResult::Error(msg));
+                return Ok(SongResult::Error {
+                    msg,
+                    error_stage,
+                    error_model,
+                });
             }
             ServerEvent::Unknown => {
                 warn!("[analyzer] Ignoring unknown event: {line}");
             }
         }
+    }
+}
+
+
+// ─── Miyoria pitch reference, scoring, and model management IPC ──────
+
+/// Load the cached 50 Hz RMVPE pitch reference JSON for a song, if present.
+/// Returns `Ok(None)` for older analyzed songs that predate RMVPE extraction.
+pub fn load_pitch_reference(file_hash: &str) -> Result<Option<serde_json::Value>, String> {
+    let cache = CacheDir::new();
+    let path = cache.pitch_ref_path(file_hash);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("Failed to read pitch reference: {e}"))?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Failed to parse pitch reference JSON: {e}"))?;
+    Ok(Some(val))
+}
+
+fn send_sync_command(cmd_json: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let json_str = serde_json::to_string(cmd_json)
+        .map_err(|e| format!("Failed to serialize analyzer command: {e}"))?;
+    let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
+    ensure_server(&mut guard).map_err(|e| e.to_string())?;
+    let server = guard
+        .as_mut()
+        .ok_or_else(|| "Analyzer server unavailable".to_string())?;
+
+    if let Err(e) = server
+        .writer
+        .write_all(json_str.as_bytes())
+        .and_then(|()| server.writer.write_all(b"\n"))
+        .and_then(|()| server.writer.flush())
+    {
+        *guard = None;
+        return Err(format!("Failed to send command to analyzer server: {e}"));
+    }
+
+    let mut line_buf = String::new();
+    loop {
+        line_buf.clear();
+        let bytes = match server.reader.read_line(&mut line_buf) {
+            Ok(n) => n,
+            Err(e) => {
+                *guard = None;
+                return Err(format!("Analyzer server read error: {e}"));
+            }
+        };
+        if bytes == 0 {
+            *guard = None;
+            return Err("Analyzer server closed connection unexpectedly".to_string());
+        }
+        let line = line_buf.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        match ev.get("type").and_then(|v| v.as_str()) {
+            Some("progress") => {
+                if let Some(msg) = ev.get("msg").and_then(|v| v.as_str())
+                    && !msg.is_empty()
+                {
+                    info!("[analyzer] {msg}");
+                }
+            }
+            Some("result") => {
+                return Ok(ev.get("data").cloned().unwrap_or(serde_json::Value::Null));
+            }
+            Some("done") => {
+                return Ok(ev);
+            }
+            Some("error") => {
+                let msg = ev
+                    .get("msg")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Analyzer error")
+                    .to_string();
+                return Err(msg);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Score a full recorded vocal performance file against the song's RMVPE pitch
+/// reference using the Python analyzer worker.
+pub fn score_voice_recording(
+    file_hash: &str,
+    voice_path: &str,
+    key_offset: i32,
+) -> Result<serde_json::Value, String> {
+    let cache = CacheDir::new();
+    let ref_path = cache.pitch_ref_path(file_hash);
+    if !ref_path.is_file() {
+        return Err("Pitch reference not available for this song".to_string());
+    }
+    let cmd = serde_json::json!({
+        "type": "score_voice",
+        "voice_path": voice_path,
+        "pitch_ref_path": ref_path.to_string_lossy(),
+        "key_offset": key_offset,
+    });
+    send_sync_command(&cmd)
+}
+
+/// Score a short realtime microphone PCM chunk (`f32` mono samples) against the
+/// song's 50 Hz RMVPE pitch reference.
+pub fn score_voice_stream_chunk(
+    file_hash: &str,
+    pcm_f32: Vec<f32>,
+    sample_rate: u32,
+    start_sec: f64,
+    key_offset: i32,
+) -> Result<serde_json::Value, String> {
+    let cache = CacheDir::new();
+    let ref_path = cache.pitch_ref_path(file_hash);
+    if !ref_path.is_file() {
+        return Err("Pitch reference not available for this song".to_string());
+    }
+    let cmd = serde_json::json!({
+        "type": "score_voice_chunk",
+        "pcm_f32": pcm_f32,
+        "sample_rate": sample_rate,
+        "start_sec": start_sec,
+        "pitch_ref_path": ref_path.to_string_lossy(),
+        "key_offset": key_offset,
+    });
+    send_sync_command(&cmd)
+}
+
+/// Query installation & license status for all managed Miyoria pipeline models.
+pub fn list_karaoke_models() -> Result<serde_json::Value, String> {
+    let cmd = serde_json::json!({
+        "type": "model_status",
+        "models_dir": models_dir().to_string_lossy(),
+    });
+    send_sync_command(&cmd)
+}
+
+/// Trigger an on-demand download of a specific managed karaoke model.
+pub fn download_karaoke_model(model_id: &str) -> Result<serde_json::Value, String> {
+    let cmd = serde_json::json!({
+        "type": "download_model",
+        "model_id": model_id,
+        "models_dir": models_dir().to_string_lossy(),
+    });
+    send_sync_command(&cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn server_event_deserializes_determinate_and_indeterminate_progress() {
+        let determinate_json = r#"{
+            "type": "progress",
+            "status": "running",
+            "pct": 37,
+            "stage": "separation",
+            "stage_label": "Vocal Separation",
+            "stage_status": "running",
+            "stage_pct": 50.0,
+            "indeterminate": false,
+            "substage": "downloading",
+            "model_id": "bs_roformer_viperx",
+            "model_name": "BS-RoFormer ViperX",
+            "downloaded_bytes": 52428800,
+            "total_bytes": 104857600,
+            "speed_bps": 10485760.0,
+            "eta_seconds": 5.0,
+            "msg": "Downloading BS-RoFormer ViperX...",
+            "started_at_ms": 1700000000000,
+            "updated_at_ms": 1700000005000,
+            "elapsed_ms": 5000,
+            "heartbeat": false
+        }"#;
+        let parsed: ServerEvent = serde_json::from_str(determinate_json).expect("determinate parse");
+        match parsed {
+            ServerEvent::Progress {
+                pct,
+                stage,
+                substage,
+                model_name,
+                downloaded_bytes,
+                total_bytes,
+                speed_bps,
+                eta_seconds,
+                indeterminate,
+                ..
+            } => {
+                assert_eq!(pct, Some(37));
+                assert_eq!(stage.as_deref(), Some("separation"));
+                assert_eq!(substage.as_deref(), Some("downloading"));
+                assert_eq!(model_name.as_deref(), Some("BS-RoFormer ViperX"));
+                assert_eq!(downloaded_bytes, Some(52_428_800));
+                assert_eq!(total_bytes, Some(104_857_600));
+                assert_eq!(speed_bps, Some(10_485_760.0));
+                assert_eq!(eta_seconds, Some(5.0));
+                assert!(!indeterminate);
+            }
+            other => panic!("expected Progress, got {other:?}"),
+        }
+
+        let indeterminate_json = r#"{
+            "type": "progress",
+            "pct": null,
+            "stage": "separation",
+            "substage": "downloading",
+            "indeterminate": true,
+            "downloaded_bytes": 4096,
+            "total_bytes": null,
+            "msg": "Downloading...",
+            "heartbeat": true
+        }"#;
+        let parsed2: ServerEvent =
+            serde_json::from_str(indeterminate_json).expect("indeterminate parse");
+        match parsed2 {
+            ServerEvent::Progress {
+                pct,
+                total_bytes,
+                indeterminate,
+                heartbeat,
+                ..
+            } => {
+                assert_eq!(pct, None);
+                assert_eq!(total_bytes, None);
+                assert!(indeterminate);
+                assert!(heartbeat);
+            }
+            other => panic!("expected Progress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn server_event_deserializes_terminal_cancelled_and_error_with_context() {
+        let cancelled: ServerEvent =
+            serde_json::from_str(r#"{"type":"cancelled","msg":"Analysis cancelled"}"#)
+                .expect("cancelled parse");
+        assert!(matches!(cancelled, ServerEvent::Cancelled { .. }));
+
+        let failed: ServerEvent = serde_json::from_str(
+            r#"{"type":"error","msg":"SHA-256 mismatch","error_stage":"separation","error_model":"BS-RoFormer"}"#,
+        )
+        .expect("error parse");
+        match failed {
+            ServerEvent::Error {
+                msg,
+                error_stage,
+                error_model,
+                ..
+            } => {
+                assert_eq!(msg, "SHA-256 mismatch");
+                assert_eq!(error_stage.as_deref(), Some("separation"));
+                assert_eq!(error_model.as_deref(), Some("BS-RoFormer"));
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn progress_store_tracks_lifecycle_and_notifies_listener() {
+        let hash = "unit_test_progress_hash_1";
+        let captured: Arc<Mutex<Vec<AnalysisProgressSnapshot>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured);
+        register_analysis_progress_listener(move |snap| {
+            captured_clone.lock().unwrap().push(snap.clone());
+        });
+
+        let running = AnalysisProgressSnapshot::running_initial(hash);
+        assert_eq!(running.status, AnalysisJobState::Running);
+        assert!(running.indeterminate);
+        assert_eq!(running.overall_pct, None);
+        publish_progress_snapshot(running.clone());
+
+        let stored = get_analysis_progress();
+        assert_eq!(stored.get(hash).map(|s| s.status), Some(AnalysisJobState::Running));
+
+        let failed = AnalysisProgressSnapshot::failed(
+            hash,
+            "Network timeout".to_string(),
+            Some("pitch".to_string()),
+            Some("RMVPE".to_string()),
+            Some(&running),
+        );
+        assert_eq!(failed.status, AnalysisJobState::Failed);
+        assert_eq!(failed.error.as_deref(), Some("Network timeout"));
+        assert_eq!(failed.error_stage.as_deref(), Some("pitch"));
+        assert_eq!(failed.error_model.as_deref(), Some("RMVPE"));
+        publish_progress_snapshot(failed);
+
+        let completed = AnalysisProgressSnapshot::completed(hash, Some(&running));
+        assert_eq!(completed.status, AnalysisJobState::Completed);
+        assert_eq!(completed.overall_pct, Some(100));
+        assert_eq!(completed.error, None);
+        publish_progress_snapshot(completed);
+
+        let received = captured.lock().unwrap();
+        assert!(received.iter().any(|s| s.file_hash == hash && s.status == AnalysisJobState::Running));
+        assert!(received.iter().any(|s| s.file_hash == hash && s.status == AnalysisJobState::Failed));
+        assert!(received.iter().any(|s| s.file_hash == hash && s.status == AnalysisJobState::Completed));
     }
 }

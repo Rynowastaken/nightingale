@@ -1,44 +1,4 @@
-use std::{
-    io::Write,
-    sync::{Arc, Mutex},
-};
-
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
-
-#[derive(Clone)]
-struct LogFileWriter(Arc<Mutex<std::fs::File>>);
-
-impl Write for LogFileWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .write(buf)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .flush()
-    }
-}
-
-fn open_log_file() -> Option<LogFileWriter> {
-    let log_dir = app_core::default_nightingale_dir();
-    let _ = std::fs::create_dir_all(&log_dir);
-    let file = std::fs::File::create(log_dir.join("nightingale.log")).ok()?;
-    let writer = LogFileWriter(Arc::new(Mutex::new(file)));
-    let _ = writeln!(
-        writer
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-        "--- Nightingale log started ---"
-    );
-
-    Some(writer)
-}
 
 pub(crate) fn init() {
     let filter = EnvFilter::try_from_default_env()
@@ -47,7 +7,8 @@ pub(crate) fn init() {
         .with(filter)
         .with(fmt::layer());
 
-    match open_log_file() {
+    let log_dir = app_core::default_nightingale_dir();
+    match app_core::open_rotating_log_file(&log_dir) {
         Some(writer) => {
             let _ = registry
                 .with(

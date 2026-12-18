@@ -30,4 +30,8 @@ part_key: string, container: string | null,
 /**
  * Server-relative Plex thumb path used for cover invalidation.
  */
-cover_tag: string | null, } | { "kind": "online_video", platform: OnlineVideoPlatform, video_id: string, source_url: string, page?: number | null, };
+cover_tag: string | null, } | { "kind": "online_video", platform: OnlineVideoPlatform, video_id: string, source_url: string, page?: number | null, 
+/**
+ * Only queue downloads created by this version are disposable.
+ */
+temporary: boolean, };

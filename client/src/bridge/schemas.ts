@@ -153,6 +153,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   last_theme: nullableNumber,
   custom_backgrounds: z.array(customBackgroundSchema),
   last_background: backgroundSelectionSchema.nullable(),
+  background_fit: z.enum(['contain', 'cover', 'fill']).nullable(),
   guide_volume: nullableNumber,
   master_volume: nullableNumber,
   fullscreen: nullableBoolean,
@@ -175,8 +176,14 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   lyrics_scale: nullableNumber,
   pitch_graph_scale: nullableNumber,
   lyrics_romanization_mode: nullableString,
+  lyrics_chinese_script: z.enum(['original', 'traditional', 'simplified']).nullable(),
+  config_schema_version: nullableNumber,
   separator: nullableString,
+  backing_vocals_in_karaoke: nullableBoolean,
+  rmvpe_pitch_enabled: nullableBoolean,
   asr_engine: nullableString,
+  asr_verify_lyrics: nullableBoolean,
+  netease_lyrics_enabled: nullableBoolean,
   align_backend: nullableString,
   vocal_detection_threshold_pct: nullableNumber,
   auto_analyze: nullableBoolean,
@@ -241,6 +248,7 @@ const songOriginSchema: z.ZodType<SongOrigin> = z.discriminatedUnion('kind', [
     video_id: z.string(),
     source_url: z.string(),
     page: z.number().int().nullable().optional(),
+    temporary: z.boolean().default(false),
   }),
 ]);
 
@@ -281,3 +289,4 @@ export const playbackLocationStateSchema = z.object({
   playbackId: z.string().optional(),
   players: playbackPlayersSchema.optional(),
 });
+

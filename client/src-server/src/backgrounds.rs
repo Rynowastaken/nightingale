@@ -2,11 +2,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use app_core::AppConfig;
-use axum::extract::{multipart::Field, Multipart};
+use axum::extract::{multipart::Field, Multipart, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use tokio::io::AsyncWriteExt;
+
+use crate::state::AppState;
 
 const MAX_TEXT_FIELD_BYTES: usize = 1024;
 static UPLOAD_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -93,8 +95,33 @@ async fn read_small_text(mut field: Field<'_>) -> Result<String, UploadError> {
 
 pub(crate) async fn handle_upload(
     headers: HeaderMap,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Result<Json<AppConfig>, UploadError> {
+    let (upload, original_name, name) = read_upload(headers, multipart, false).await?;
+    let config = tokio::task::spawn_blocking(move || app_core::import_custom_background_file(upload.path.clone(), original_name, name))
+        .await.map_err(|e| UploadError::internal(e.to_string()))?.map_err(UploadError::bad_request)?;
+    Ok(Json(config))
+}
+
+pub(crate) async fn handle_remote_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Result<Json<serde_json::Value>, UploadError> {
+    let (upload, original_name, name) = read_upload(headers, multipart, true).await?;
+    tokio::task::spawn_blocking(move || app_core::replace_temporary_background(upload.path.clone(), original_name, name))
+        .await.map_err(|e| UploadError::internal(e.to_string()))?.map_err(UploadError::bad_request)?;
+    app_api::notify_temporary_background_changed(&state.commands);
+    let result = app_api::dispatch(state.commands, "load_remote_backgrounds", serde_json::Value::Null).await
+        .map_err(|e| UploadError::bad_request(e.to_string()))?;
+    Ok(Json(result))
+}
+
+async fn read_upload(
+    headers: HeaderMap,
+    mut multipart: Multipart,
+    remote: bool,
+) -> Result<(TemporaryUpload, String, String), UploadError> {
     require_allowed_origin(&headers)?;
 
     let mut name = None;
@@ -116,9 +143,12 @@ pub(crate) async fn handle_upload(
                     .file_name()
                     .map(str::to_string)
                     .ok_or_else(|| UploadError::bad_request("uploaded file needs a name"))?;
-                let file_limit = app_core::custom_background_kind_for_name(&file_name)
-                    .map(app_core::custom_background_max_bytes)
+                let kind = app_core::custom_background_kind_for_name(&file_name)
                     .map_err(UploadError::bad_request)?;
+                if remote && kind == app_core::CustomBackgroundKind::Shader {
+                    return Err(UploadError::bad_request("remote uploads must be images or videos"));
+                }
+                let file_limit = app_core::custom_background_max_bytes(kind);
                 let upload = TemporaryUpload::new();
                 let mut output = tokio::fs::OpenOptions::new()
                     .write(true)
@@ -156,13 +186,5 @@ pub(crate) async fn handle_upload(
     let original_name =
         original_name.ok_or_else(|| UploadError::bad_request("uploaded file needs a name"))?;
     let name = name.ok_or_else(|| UploadError::bad_request("background name is required"))?;
-    let upload_path = upload.path.clone();
-    let imported = tokio::task::spawn_blocking(move || {
-        app_core::import_custom_background_file(upload_path, original_name, name)
-    })
-    .await
-    .map_err(|error| UploadError::internal(format!("background import task failed: {error}")))?;
-    let config = imported.map_err(UploadError::bad_request)?;
-
-    Ok(Json(config))
+    Ok((upload, original_name, name))
 }

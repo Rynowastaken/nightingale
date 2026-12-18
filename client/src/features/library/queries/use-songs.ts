@@ -1,7 +1,15 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { listen } from '@/bridge/runtime';
 
+import { onAnalysisProgress } from '@/bridge/analysis';
 import { getPreloadedSongsMeta, loadAnalysisQueue, loadSongs, loadSongsMeta } from '@/bridge/songs';
+import {
+  applyProgressSnapshot,
+  loadPersistedAnalysisProgress,
+  persistAnalysisProgress,
+  rehydrateAnalysisQueue,
+} from '@/features/library/lib/analysis-progress';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { useConfig } from '@/shared/config/use-config';
@@ -43,6 +51,18 @@ const buildLibraryMenuFilters = (filter: RawLibraryFilter): LibraryMenuFilters =
 export const useSongsMeta = () => {
   const queryClient = useQueryClient();
   const [prevMatched, setPrevMatched] = useState(true);
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen('online-queue-library-changed', () => {
+      for (const queryKey of [SONGS, SONGS_META, MENU, ANALYSIS_QUEUE]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten(); else stop = unlisten;
+    }).catch(() => {});
+    return () => { disposed = true; stop?.(); };
+  }, [queryClient]);
   const preloaded = getPreloadedSongsMeta();
 
   return useQuery({
@@ -66,7 +86,7 @@ export const useSongsMeta = () => {
   });
 };
 
-export const useSongs = () => {
+export const useSongs = (enabled = true) => {
   const { data: config } = useConfig();
   const { search } = useSearch();
   const filter = useLibraryFilter();
@@ -75,6 +95,7 @@ export const useSongs = () => {
   const sort = config?.song_list_sort ?? [];
 
   return useInfiniteQuery({
+    enabled,
     queryKey: [
       ...SONGS,
       search,
@@ -110,10 +131,57 @@ export const useAnalysisQueue = () => {
   const queryClient = useQueryClient();
   const prevEntriesRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+
+    void onAnalysisProgress((snapshot) => {
+      queryClient.setQueryData<AnalysisQueue>(ANALYSIS_QUEUE, (previous) => {
+        const next = applyProgressSnapshot(previous, snapshot);
+        persistAnalysisProgress(next.progress);
+        return next;
+      });
+      if (
+        snapshot.status === 'completed' ||
+        snapshot.status === 'failed' ||
+        snapshot.status === 'cancelled'
+      ) {
+        void queryClient.invalidateQueries({ queryKey: SONGS });
+        void queryClient.invalidateQueries({ queryKey: MENU });
+        void queryClient.invalidateQueries({ queryKey: SONGS_META });
+        void queryClient.invalidateQueries({ queryKey: ANALYSIS_QUEUE });
+      }
+    })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          stop = unlisten;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, [queryClient]);
+
   return useQuery({
     queryKey: ANALYSIS_QUEUE,
-    queryFn: loadAnalysisQueue,
+    queryFn: async () => {
+      const backendQueue = await loadAnalysisQueue();
+      const cached = queryClient.getQueryData<AnalysisQueue>(ANALYSIS_QUEUE)?.progress;
+      const merged = rehydrateAnalysisQueue(
+        backendQueue,
+        cached ?? loadPersistedAnalysisProgress(),
+      );
+      persistAnalysisProgress(merged.progress);
+      return merged;
+    },
     refetchInterval: 2500,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
     onSuccess: (data: AnalysisQueue) => {
       const entries = Object.entries(data.entries)
         .toSorted(([a], [b]) => a.localeCompare(b))
@@ -131,3 +199,4 @@ export const useAnalysisQueue = () => {
     },
   });
 };
+
