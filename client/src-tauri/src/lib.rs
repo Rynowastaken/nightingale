@@ -268,13 +268,17 @@ fn remote_control_info(remote: tauri::State<'_, RemoteServer>) -> app_core::Remo
 
 #[tauri::command]
 fn host_admin_password_configured(window: tauri::Window) -> Result<bool, String> {
-    if window.label() != "main" { return Err("Host main window required".into()); }
+    if window.label() != "main" {
+        return Err("Host main window required".into());
+    }
     Ok(server::admin_password_configured())
 }
 
 #[tauri::command]
 fn host_set_initial_admin_password(window: tauri::Window, password: String) -> Result<(), String> {
-    if window.label() != "main" { return Err("Host main window required".into()); }
+    if window.label() != "main" {
+        return Err("Host main window required".into());
+    }
     server::set_initial_admin_password(&password)
 }
 

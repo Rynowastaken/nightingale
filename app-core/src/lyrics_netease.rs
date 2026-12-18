@@ -87,7 +87,6 @@ fn trip_circuit_breaker() {
     guard.circuit_open_until = Some(Instant::now() + CIRCUIT_BREAKER_COOLDOWN);
 }
 
-
 /// Search NetEase unauthenticated endpoints and fetch lyrics for the best
 /// matching non-cover candidate within a reasonable duration window.
 pub(crate) fn search_and_fetch_best_netease(
@@ -124,29 +123,25 @@ pub(crate) fn search_and_fetch_best_netease(
     }
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn reset_circuit_breaker_for_test() {
-    let mut guard = LIMITER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.last_request = None;
-    guard.circuit_open_until = None;
-}
-
 /// Validate and parse a NetEase `/api/search/get/web` JSON response.
-pub(crate) fn parse_netease_search_response(body: &str) -> Result<Vec<NetEaseSongHit>, NetEaseError> {
+pub(crate) fn parse_netease_search_response(
+    body: &str,
+) -> Result<Vec<NetEaseSongHit>, NetEaseError> {
     let root: Value = serde_json::from_str(body)
         .map_err(|e| NetEaseError::InvalidResponse(format!("malformed json: {e}")))?;
     let Some(obj) = root.as_object() else {
-        return Err(NetEaseError::InvalidResponse("root is not an object".to_string()));
+        return Err(NetEaseError::InvalidResponse(
+            "root is not an object".to_string(),
+        ));
     };
     let code = obj.get("code").and_then(Value::as_i64).unwrap_or(0);
     if code == -460 || code == 405 || code == 429 {
         return Err(NetEaseError::RateLimited);
     }
     if code != 200 {
-        return Err(NetEaseError::InvalidResponse(format!("unexpected code {code}")));
+        return Err(NetEaseError::InvalidResponse(format!(
+            "unexpected code {code}"
+        )));
     }
 
     let Some(songs) = obj
@@ -220,14 +215,18 @@ pub(crate) fn parse_netease_lyric_response(body: &str) -> Result<NetEaseLyricRes
     let root: Value = serde_json::from_str(body)
         .map_err(|e| NetEaseError::InvalidResponse(format!("malformed json: {e}")))?;
     let Some(obj) = root.as_object() else {
-        return Err(NetEaseError::InvalidResponse("root is not an object".to_string()));
+        return Err(NetEaseError::InvalidResponse(
+            "root is not an object".to_string(),
+        ));
     };
     let code = obj.get("code").and_then(Value::as_i64).unwrap_or(200);
     if code == -460 || code == 405 || code == 429 {
         return Err(NetEaseError::RateLimited);
     }
     if code != 200 {
-        return Err(NetEaseError::InvalidResponse(format!("unexpected code {code}")));
+        return Err(NetEaseError::InvalidResponse(format!(
+            "unexpected code {code}"
+        )));
     }
     if obj.get("nolyric").and_then(Value::as_bool).unwrap_or(false)
         || obj
@@ -408,9 +407,8 @@ mod tests {
                 "lyric": "{\"t\":0,\"c\":[{\"tx\":\"作词: 周杰伦\"}]}\n[00:00.00]作词：周杰伦\n[00:28.50]故事的小黄花"
             }
         }"#;
-        let lyric = fetch_netease_lyric_with_transport(186016, |_| {
-            Ok((200, lyric_json.to_string()))
-        });
+        let lyric =
+            fetch_netease_lyric_with_transport(186016, |_| Ok((200, lyric_json.to_string())));
         assert!(lyric.is_ok());
         if let Ok(res) = lyric {
             let lrc = res.synced_lrc.unwrap_or_default();

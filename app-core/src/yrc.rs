@@ -22,7 +22,11 @@ fn parse_line_header(line: &str) -> Option<(f64, f64, &str)> {
     if !start_ms.is_finite() || !dur_ms.is_finite() || start_ms < 0.0 || dur_ms < 0.0 {
         return None;
     }
-    Some((start_ms / 1000.0, (start_ms + dur_ms) / 1000.0, &trimmed[close + 1..]))
+    Some((
+        start_ms / 1000.0,
+        (start_ms + dur_ms) / 1000.0,
+        &trimmed[close + 1..],
+    ))
 }
 
 fn parse_word_spans(mut rest: &str) -> Vec<LrcWord> {
@@ -103,7 +107,6 @@ pub(crate) fn parse_yrc(text: &str) -> Result<ParsedLrc, String> {
 
     Ok(ParsedLrc { segments })
 }
-
 
 fn format_lrc_ts(secs: f64) -> String {
     let clamped = secs.max(0.0);

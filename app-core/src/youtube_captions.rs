@@ -29,8 +29,17 @@ fn command(video: &ParsedOnlineUrl) -> Option<Command> {
     let mut cmd = silent_command(&find_yt_dlp()?);
     let auth = resolve_yt_dlp_auth_args(video.platform).ok()?;
     cmd.args([
-        "--no-config", "--no-exec", "--no-playlist", "--age-limit", "0",
-        "--socket-timeout", "10", "--retries", "1", "--extractor-retries", "1",
+        "--no-config",
+        "--no-exec",
+        "--no-playlist",
+        "--age-limit",
+        "0",
+        "--socket-timeout",
+        "10",
+        "--retries",
+        "1",
+        "--extractor-retries",
+        "1",
         "--skip-download",
     ]);
     apply_yt_dlp_auth_args(&mut cmd, &auth);
@@ -42,7 +51,9 @@ fn safe_language(language: &str) -> bool {
     !language.is_empty()
         && language.len() <= 40
         && language.as_bytes()[0].is_ascii_alphabetic()
-        && language.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        && language
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
         && !language.split('-').any(str::is_empty)
 }
 
@@ -54,18 +65,21 @@ fn is_original_track(formats: &Value) -> bool {
     formats.as_array().is_some_and(|formats| {
         formats.iter().any(|format| {
             format.get("ext").and_then(Value::as_str) == Some("json3")
-                && format.get("url").and_then(Value::as_str)
+                && format
+                    .get("url")
+                    .and_then(Value::as_str)
                     .and_then(|url| Url::parse(url).ok())
                     .is_some_and(|url| {
-                        url.scheme() == "https"
-                            && !url.query_pairs().any(|(key, _)| key == "tlang")
+                        url.scheme() == "https" && !url.query_pairs().any(|(key, _)| key == "tlang")
                     })
         })
     })
 }
 
 fn tracks(metadata: &Value, key: &str) -> Vec<String> {
-    let mut result: Vec<String> = metadata.get(key).and_then(Value::as_object)
+    let mut result: Vec<String> = metadata
+        .get(key)
+        .and_then(Value::as_object)
         .into_iter()
         .flat_map(|tracks| tracks.iter())
         .filter(|(language, formats)| safe_language(language) && is_original_track(formats))
@@ -79,14 +93,26 @@ fn pick_language(tracks: &[String], original: Option<&str>) -> Option<String> {
     if let Some(original) = original {
         let original = original.strip_suffix("-orig").unwrap_or(original);
         let base = base_language(original);
-        return tracks.iter()
-            .find(|tag| tag.strip_suffix("-orig").unwrap_or(tag).eq_ignore_ascii_case(original))
-            .or_else(|| tracks.iter().find(|tag| base_language(tag).eq_ignore_ascii_case(base)))
+        return tracks
+            .iter()
+            .find(|tag| {
+                tag.strip_suffix("-orig")
+                    .unwrap_or(tag)
+                    .eq_ignore_ascii_case(original)
+            })
+            .or_else(|| {
+                tracks
+                    .iter()
+                    .find(|tag| base_language(tag).eq_ignore_ascii_case(base))
+            })
             .cloned();
     }
     // No reliable language hint: prefer explicitly original tracks, or one
     // unambiguous manually authored language. Do not choose a random translation.
-    tracks.iter().find(|tag| tag.ends_with("-orig")).cloned()
+    tracks
+        .iter()
+        .find(|tag| tag.ends_with("-orig"))
+        .cloned()
         .or_else(|| (tracks.len() == 1).then(|| tracks[0].clone()))
 }
 
@@ -98,12 +124,20 @@ fn select_tracks(metadata: &Value) -> (Option<String>, Option<String>) {
         // With no explicit language, a single untranslated ASR track is a
         // better hint than the video's title or the uploader's language.
         .or_else(|| (automatic.len() == 1).then(|| automatic[0].as_str()));
-    (pick_language(&manual, original), pick_language(&automatic, original))
+    (
+        pick_language(&manual, original),
+        pick_language(&automatic, original),
+    )
 }
 
 impl YoutubeCaptions {
     pub(crate) fn probe(song: &Song) -> Option<Self> {
-        let SongOrigin::OnlineVideo { platform: OnlineVideoPlatform::YouTube, source_url, .. } = &song.origin else {
+        let SongOrigin::OnlineVideo {
+            platform: OnlineVideoPlatform::YouTube,
+            source_url,
+            ..
+        } = &song.origin
+        else {
             return None;
         };
         let video = parse_online_url(source_url).ok()?;
@@ -127,11 +161,20 @@ impl YoutubeCaptions {
             return None;
         }
         let (manual, automatic) = select_tracks(&metadata);
-        Some(Self { video, manual, automatic })
+        Some(Self {
+            video,
+            manual,
+            automatic,
+        })
     }
 
     pub(crate) fn download(&self, cache: &CacheDir, automatic: bool) -> Option<Vec<String>> {
-        let language = (if automatic { &self.automatic } else { &self.manual }).as_deref()?;
+        let language = (if automatic {
+            &self.automatic
+        } else {
+            &self.manual
+        })
+        .as_deref()?;
         if !safe_language(language) {
             return None;
         }
@@ -154,7 +197,12 @@ impl YoutubeCaptions {
         }
         let path = temp.path().join(format!("caption.{language}.json3"));
         let lines = read_caption(&path)?;
-        tracing::info!(automatic, language, lines = lines.len(), "Using YouTube lyric captions");
+        tracing::info!(
+            automatic,
+            language,
+            lines = lines.len(),
+            "Using YouTube lyric captions"
+        );
         Some(lines)
     }
 }
@@ -172,7 +220,9 @@ fn read_caption(path: &Path) -> Option<Vec<String>> {
 }
 
 fn clean_line(line: &str) -> Option<String> {
-    let text = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '♪' | '♫' | '\u{200b}' | '\u{feff}'));
+    let text = line.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '♪' | '♫' | '\u{200b}' | '\u{feff}')
+    });
     // Standalone closed captions such as [Music] are not lyrics.
     if text.is_empty()
         || (text.starts_with('[') && text.ends_with(']'))
@@ -192,10 +242,22 @@ fn clean_line(line: &str) -> Option<String> {
 fn parse_json3(value: &Value) -> Option<Vec<String>> {
     let mut lines: Vec<(String, u64, u64)> = Vec::new();
     for event in value.get("events")?.as_array()? {
-        let Some(segments) = event.get("segs").and_then(Value::as_array) else { continue; };
-        let Some(start) = event.get("tStartMs").and_then(Value::as_u64) else { continue; };
-        let end = start.saturating_add(event.get("dDurationMs").and_then(Value::as_u64).unwrap_or(0));
-        let text: String = segments.iter().filter_map(|segment| segment.get("utf8").and_then(Value::as_str)).collect();
+        let Some(segments) = event.get("segs").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(start) = event.get("tStartMs").and_then(Value::as_u64) else {
+            continue;
+        };
+        let end = start.saturating_add(
+            event
+                .get("dDurationMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        );
+        let text: String = segments
+            .iter()
+            .filter_map(|segment| segment.get("utf8").and_then(Value::as_str))
+            .collect();
         for line in text.lines().filter_map(clean_line) {
             if let Some((previous, last_start, last_end)) = lines.last_mut()
                 && start < *last_end
@@ -230,14 +292,18 @@ mod online_search_tests {
 
     #[test]
     fn choose_original_language_and_exclude_translated_tracks() {
-        let original = json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja"}]);
+        let original =
+            json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja"}]);
         let translated = json!([{"ext":"json3", "url":"https://www.youtube.com/api/timedtext?lang=ja&tlang=en"}]);
         let metadata = json!({
             "language":"en",
             "subtitles":{"ja":original.clone(),"en":translated.clone(),"live_chat":original.clone()},
             "automatic_captions":{"ja-orig":original,"en":translated}
         });
-        assert_eq!(select_tracks(&metadata), (Some("ja".into()), Some("ja-orig".into())));
+        assert_eq!(
+            select_tracks(&metadata),
+            (Some("ja".into()), Some("ja-orig".into()))
+        );
     }
 
     #[test]
@@ -248,7 +314,10 @@ mod online_search_tests {
             {"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"A sample line extended"}]},
             {"tStartMs":5000,"dDurationMs":1000,"segs":[{"utf8":"A sample line extended"}]}
         ]});
-        assert_eq!(parse_json3(&captions).unwrap(), vec!["A sample line extended", "A sample line extended"]);
+        assert_eq!(
+            parse_json3(&captions).unwrap(),
+            vec!["A sample line extended", "A sample line extended"]
+        );
         assert!(parse_json3(&json!({"events":[]})).is_none());
     }
 }

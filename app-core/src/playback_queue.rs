@@ -44,8 +44,10 @@ impl PlaybackQueue {
             .ok_or_else(|| "song not found".to_string())?;
         if matches!(song.origin, crate::SongOrigin::OnlineVideo { .. }) {
             crate::online_import::validate_import_duration(
-                song.duration_secs, crate::online_import::ImportLimits::from_env().max_duration_secs,
-            ).map_err(|error| error.to_string())?;
+                song.duration_secs,
+                crate::online_import::ImportLimits::from_env().max_duration_secs,
+            )
+            .map_err(|error| error.to_string())?;
         }
         if !song.is_analyzed {
             return Err("song must be analyzed before it can be queued".to_string());
@@ -58,8 +60,16 @@ impl PlaybackQueue {
 
         let entry = PlaybackQueueEntry {
             id,
-            tempo: if requested_by.is_some() { song.tempo } else { tempo },
-            key_offset: if requested_by.is_some() { song.key_offset } else { key_offset },
+            tempo: if requested_by.is_some() {
+                song.tempo
+            } else {
+                tempo
+            },
+            key_offset: if requested_by.is_some() {
+                song.key_offset
+            } else {
+                key_offset
+            },
             song,
             requested_by: requested_by.map(str::to_owned),
         };
@@ -112,8 +122,13 @@ impl PlaybackQueue {
 
     /// Ownership check and mutation are atomic under the queue lock.
     pub fn remove_owned(&self, id: &str, owner: &str) -> Result<Vec<PlaybackQueueEntry>, String> {
-        let mut entries = self.entries.lock().map_err(|_| "playback queue lock poisoned".to_string())?;
-        let position = entries.iter().position(|entry| entry.id == id && entry.requested_by.as_deref() == Some(owner))
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| "playback queue lock poisoned".to_string())?;
+        let position = entries
+            .iter()
+            .position(|entry| entry.id == id && entry.requested_by.as_deref() == Some(owner))
             .ok_or_else(|| "You can only remove your own queued songs".to_string())?;
         entries.remove(position);
         Ok(entries.iter().cloned().collect())
@@ -130,4 +145,3 @@ impl PlaybackQueue {
         Ok(Vec::new())
     }
 }
-

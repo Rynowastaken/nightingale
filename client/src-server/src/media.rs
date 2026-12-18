@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use axum::{
     body::{Body, Bytes},
-    Extension,
     extract::{Path as AxumPath, Query, State},
     http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode},
+    Extension,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};

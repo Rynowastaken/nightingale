@@ -38,8 +38,7 @@ pub(crate) use analysis_queue::{
 };
 pub(crate) use migrations::rewrite_legacy_jellyfin_paths;
 pub(crate) use playlists::{
-    PlaylistDefinition, PlaylistSongKeyKind, clear_playlists, delete_playlists_for_source,
-    replace_all_playlists,
+    PlaylistDefinition, PlaylistSongKeyKind, delete_playlists_for_source, replace_all_playlists,
 };
 pub(crate) use queries::{
     iter_file_hashes_filtered_analysis_busy, iter_file_hashes_filtered_full_reanalyzable,
@@ -50,12 +49,11 @@ pub(crate) use queries::{
 pub(crate) use rebase::{rebase_song_album_art_cache_paths, rebase_song_album_art_paths};
 pub(crate) use songs::{
     append_songs_for_scan, backfill_source_ids, clear_song_background_id, count_songs,
-    delete_songs_for_source, delete_songs_not_in_paths, find_online_video_song, load_all_songs,
-    load_song_by_hash, load_song_by_hash_and_source, load_song_path_strings, load_songs_by_hashes,
-    read_library_meta, rekey_song, replace_all_songs_sorted, update_library_meta,
+    delete_songs_for_source, delete_songs_not_in_paths, delete_temporary_online_song,
+    find_online_video_song, load_all_songs, load_song_by_hash, load_song_by_hash_and_source,
+    load_song_path_strings, load_songs_by_hashes, load_temporary_online_songs, promote_online_song,
+    read_library_meta, rekey_song, thumbnail_has_other_reference, update_library_meta,
     update_song_fields, update_source_scan_meta, upsert_imported_song,
-    delete_temporary_online_song, load_temporary_online_songs, promote_online_song,
-    thumbnail_has_other_reference,
 };
 
 /// Incremented at the start of each `start_scan` so in-flight scan threads stop writing
@@ -91,4 +89,3 @@ pub(crate) fn reconnect_library_at_root(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("failed opening migrated songs db: {e}"))?;
     connection::replace_or_install(conn)
 }
-

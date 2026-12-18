@@ -122,64 +122,352 @@ pub(crate) fn to_simplified_chinese(text: &str) -> String {
 
 fn trad_to_simp_char(c: char) -> char {
     match c {
-        '愛' => '爱', '夢' => '梦', '聽' => '听', '說' => '说', '時' => '时', '間' => '间',
-        '離' => '离', '別' => '别', '願' => '愿', '風' => '风', '雲' => '云', '煙' => '烟',
-        '淚' => '泪', '飛' => '飞', '紅' => '红', '藍' => '蓝', '燈' => '灯', '畫' => '画',
-        '書' => '书', '寫' => '写', '聲' => '声', '響' => '响', '樂' => '乐', '詞' => '词',
-        '華' => '华', '國' => '国', '語' => '语', '東' => '东', '亞' => '亚', '臺' => '台',
-        '灣' => '湾', '廣' => '广', '粵' => '粤', '陳' => '陈', '張' => '张', '劉' => '刘',
-        '黃' => '黄', '楊' => '杨', '趙' => '赵', '吳' => '吴', '孫' => '孙', '馬' => '马',
-        '許' => '许', '鄧' => '邓', '鄭' => '郑', '謝' => '谢', '韓' => '韩', '蕭' => '萧',
-        '葉' => '叶', '蘇' => '苏', '盧' => '卢', '蔣' => '蒋', '鍾' => '钟', '羅' => '罗',
-        '溫' => '温', '莊' => '庄', '嚴' => '严', '傑' => '杰', '倫' => '伦', '偉' => '伟',
-        '達' => '达', '麗' => '丽', '靜' => '静', '潔' => '洁', '歡' => '欢', '慶' => '庆',
-        '寶' => '宝', '貝' => '贝', '靈' => '灵', '點' => '点', '線' => '线', '體' => '体',
-        '頭' => '头', '發' => '发', '髮' => '发', '開' => '开', '關' => '关', '門' => '门',
-        '問' => '问', '題' => '题', '長' => '长', '遠' => '远', '進' => '进', '過' => '过',
-        '還' => '还', '這' => '这', '個' => '个', '們' => '们', '為' => '为', '無' => '无',
-        '與' => '与', '從' => '从', '來' => '来', '對' => '对', '錯' => '错', '會' => '会',
-        '讓' => '让', '給' => '给', '請' => '请', '見' => '见', '親' => '亲', '戀' => '恋',
-        '傷' => '伤', '難' => '难', '獨' => '独', '單' => '单', '雙' => '双', '兩' => '两',
-        '萬' => '万', '億' => '亿', '歲' => '岁', '幾' => '几', '裏' => '里', '裡' => '里',
-        '邊' => '边', '際' => '际', '陽' => '阳', '陰' => '阴', '電' => '电', '車' => '车',
-        '鳥' => '鸟', '魚' => '鱼', '龍' => '龙', '鳳' => '凤', '櫻' => '樱', '樹' => '树',
-        '蘭' => '兰', '蓮' => '莲', '歸' => '归', '終' => '终', '結' => '结', '緣' => '缘',
-        '約' => '约', '記' => '记', '憶' => '忆', '懷' => '怀', '覺' => '觉', '彈' => '弹',
-        '劍' => '剑', '俠' => '侠', '戰' => '战', '勝' => '胜', '敗' => '败', '氣' => '气',
-        '勢' => '势', '熱' => '热', '涼' => '凉', '輕' => '轻', '淺' => '浅', '滿' => '满',
-        '虛' => '虚', '實' => '实', '舊' => '旧', '總' => '总', '跡' => '迹', '蹟' => '迹',
-        '運' => '运', '場' => '场', '劇' => '剧', '戲' => '戏', '視' => '视', '頻' => '频',
-        '網' => '网', '絡' => '络', '訊' => '讯', '號' => '号', '碼' => '码', '機' => '机',
-        '鐵' => '铁', '銀' => '银', '銅' => '铜', '鑽' => '钻', '鏡' => '镜', '錶' => '表',
-        '環' => '环', '節' => '节', '壽' => '寿', '寧' => '宁', '燦' => '灿', '爛' => '烂',
-        '輝' => '辉', '閃' => '闪', '爍' => '烁', '飄' => '飘', '蕩' => '荡', '揚' => '扬',
-        '躍' => '跃', '馳' => '驰', '趕' => '赶', '尋' => '寻', '覓' => '觅', '變' => '变',
-        '轉' => '转', '換' => '换', '動' => '动', '搖' => '摇', '滾' => '滚', '調' => '调',
-        '譜' => '谱', '韻' => '韵', '詩' => '诗', '頁' => '页', '錄' => '录', '輯' => '辑',
-        '專' => '专', '選' => '选', '樣' => '样', '種' => '种', '類' => '类', '區' => '区',
-        '處' => '处', '館' => '馆', '園' => '园', '橋' => '桥', '樓' => '楼', '閣' => '阁',
-        '宮' => '宫', '廟' => '庙', '島' => '岛', '峽' => '峡', '漢' => '汉', '濤' => '涛',
-        '瀾' => '澜', '霧' => '雾', '凍' => '冻', '晝' => '昼', '曉' => '晓', '紀' => '纪',
-        '歷' => '历', '傳' => '传', '話' => '话', '談' => '谈', '論' => '论', '評' => '评',
-        '訴' => '诉', '認' => '认', '識' => '识', '瞭' => '了', '釋' => '释', '證' => '证',
-        '確' => '确', '決' => '决', '斷' => '断', '絕' => '绝', '續' => '续', '繼' => '继',
-        '擁' => '拥', '牽' => '牵', '掛' => '挂', '捨' => '舍', '棄' => '弃', '遺' => '遗',
-        '悅' => '悦', '醜' => '丑', '惡' => '恶', '純' => '纯', '淨' => '净', '濁' => '浊',
-        '亂' => '乱', '雜' => '杂', '簡' => '简', '險' => '险', '驚' => '惊', '嚇' => '吓',
-        '懼' => '惧', '堅' => '坚', '強' => '强', '軟' => '软', '剛' => '刚', '瘋' => '疯',
-        '癲' => '癫', '癡' => '痴', '塵' => '尘', '燼' => '烬', '燒' => '烧', '滅' => '灭',
-        '燭' => '烛', '組' => '组', '隊' => '队', '團' => '团', '圓' => '圆', '殘' => '残',
-        '縫' => '缝', '補' => '补', '復' => '复', '癒' => '愈', '顏' => '颜', '繪' => '绘',
-        '圖' => '图', '筆' => '笔', '紙' => '纸', '箋' => '笺', '郵' => '邮', '鄉' => '乡',
-        '侶' => '侣', '義' => '义', '禮' => '礼', '態' => '态', '舉' => '举', '業' => '业',
-        '務' => '务', '職' => '职', '責' => '责', '擔' => '担', '當' => '当', '應' => '应',
-        '該' => '该', '須' => '须', '準' => '准', '備' => '备', '預' => '预', '計' => '计',
-        '劃' => '划', '數' => '数', '統' => '统', '報' => '报', '據' => '据', '驗' => '验',
-        '試' => '试', '測' => '测', '價' => '价', '錢' => '钱', '幣' => '币', '買' => '买',
-        '賣' => '卖', '貨' => '货', '貿' => '贸', '廠' => '厂', '產' => '产', '質' => '质',
-        '標' => '标', '規' => '规', '則' => '则', '條' => '条', '協' => '协', '議' => '议',
-        '廳' => '厅', '簾' => '帘', '鈴' => '铃', '謠' => '谣', '觀' => '观', '眾' => '众',
-        '賞' => '赏', '讚' => '赞', '嘆' => '叹', '現' => '现',
+        '愛' => '爱',
+        '夢' => '梦',
+        '聽' => '听',
+        '說' => '说',
+        '時' => '时',
+        '間' => '间',
+        '離' => '离',
+        '別' => '别',
+        '願' => '愿',
+        '風' => '风',
+        '雲' => '云',
+        '煙' => '烟',
+        '淚' => '泪',
+        '飛' => '飞',
+        '紅' => '红',
+        '藍' => '蓝',
+        '燈' => '灯',
+        '畫' => '画',
+        '書' => '书',
+        '寫' => '写',
+        '聲' => '声',
+        '響' => '响',
+        '樂' => '乐',
+        '詞' => '词',
+        '華' => '华',
+        '國' => '国',
+        '語' => '语',
+        '東' => '东',
+        '亞' => '亚',
+        '臺' => '台',
+        '灣' => '湾',
+        '廣' => '广',
+        '粵' => '粤',
+        '陳' => '陈',
+        '張' => '张',
+        '劉' => '刘',
+        '黃' => '黄',
+        '楊' => '杨',
+        '趙' => '赵',
+        '吳' => '吴',
+        '孫' => '孙',
+        '馬' => '马',
+        '許' => '许',
+        '鄧' => '邓',
+        '鄭' => '郑',
+        '謝' => '谢',
+        '韓' => '韩',
+        '蕭' => '萧',
+        '葉' => '叶',
+        '蘇' => '苏',
+        '盧' => '卢',
+        '蔣' => '蒋',
+        '鍾' => '钟',
+        '羅' => '罗',
+        '溫' => '温',
+        '莊' => '庄',
+        '嚴' => '严',
+        '傑' => '杰',
+        '倫' => '伦',
+        '偉' => '伟',
+        '達' => '达',
+        '麗' => '丽',
+        '靜' => '静',
+        '潔' => '洁',
+        '歡' => '欢',
+        '慶' => '庆',
+        '寶' => '宝',
+        '貝' => '贝',
+        '靈' => '灵',
+        '點' => '点',
+        '線' => '线',
+        '體' => '体',
+        '頭' => '头',
+        '發' => '发',
+        '髮' => '发',
+        '開' => '开',
+        '關' => '关',
+        '門' => '门',
+        '問' => '问',
+        '題' => '题',
+        '長' => '长',
+        '遠' => '远',
+        '進' => '进',
+        '過' => '过',
+        '還' => '还',
+        '這' => '这',
+        '個' => '个',
+        '們' => '们',
+        '為' => '为',
+        '無' => '无',
+        '與' => '与',
+        '從' => '从',
+        '來' => '来',
+        '對' => '对',
+        '錯' => '错',
+        '會' => '会',
+        '讓' => '让',
+        '給' => '给',
+        '請' => '请',
+        '見' => '见',
+        '親' => '亲',
+        '戀' => '恋',
+        '傷' => '伤',
+        '難' => '难',
+        '獨' => '独',
+        '單' => '单',
+        '雙' => '双',
+        '兩' => '两',
+        '萬' => '万',
+        '億' => '亿',
+        '歲' => '岁',
+        '幾' => '几',
+        '裏' => '里',
+        '裡' => '里',
+        '邊' => '边',
+        '際' => '际',
+        '陽' => '阳',
+        '陰' => '阴',
+        '電' => '电',
+        '車' => '车',
+        '鳥' => '鸟',
+        '魚' => '鱼',
+        '龍' => '龙',
+        '鳳' => '凤',
+        '櫻' => '樱',
+        '樹' => '树',
+        '蘭' => '兰',
+        '蓮' => '莲',
+        '歸' => '归',
+        '終' => '终',
+        '結' => '结',
+        '緣' => '缘',
+        '約' => '约',
+        '記' => '记',
+        '憶' => '忆',
+        '懷' => '怀',
+        '覺' => '觉',
+        '彈' => '弹',
+        '劍' => '剑',
+        '俠' => '侠',
+        '戰' => '战',
+        '勝' => '胜',
+        '敗' => '败',
+        '氣' => '气',
+        '勢' => '势',
+        '熱' => '热',
+        '涼' => '凉',
+        '輕' => '轻',
+        '淺' => '浅',
+        '滿' => '满',
+        '虛' => '虚',
+        '實' => '实',
+        '舊' => '旧',
+        '總' => '总',
+        '跡' => '迹',
+        '蹟' => '迹',
+        '運' => '运',
+        '場' => '场',
+        '劇' => '剧',
+        '戲' => '戏',
+        '視' => '视',
+        '頻' => '频',
+        '網' => '网',
+        '絡' => '络',
+        '訊' => '讯',
+        '號' => '号',
+        '碼' => '码',
+        '機' => '机',
+        '鐵' => '铁',
+        '銀' => '银',
+        '銅' => '铜',
+        '鑽' => '钻',
+        '鏡' => '镜',
+        '錶' => '表',
+        '環' => '环',
+        '節' => '节',
+        '壽' => '寿',
+        '寧' => '宁',
+        '燦' => '灿',
+        '爛' => '烂',
+        '輝' => '辉',
+        '閃' => '闪',
+        '爍' => '烁',
+        '飄' => '飘',
+        '蕩' => '荡',
+        '揚' => '扬',
+        '躍' => '跃',
+        '馳' => '驰',
+        '趕' => '赶',
+        '尋' => '寻',
+        '覓' => '觅',
+        '變' => '变',
+        '轉' => '转',
+        '換' => '换',
+        '動' => '动',
+        '搖' => '摇',
+        '滾' => '滚',
+        '調' => '调',
+        '譜' => '谱',
+        '韻' => '韵',
+        '詩' => '诗',
+        '頁' => '页',
+        '錄' => '录',
+        '輯' => '辑',
+        '專' => '专',
+        '選' => '选',
+        '樣' => '样',
+        '種' => '种',
+        '類' => '类',
+        '區' => '区',
+        '處' => '处',
+        '館' => '馆',
+        '園' => '园',
+        '橋' => '桥',
+        '樓' => '楼',
+        '閣' => '阁',
+        '宮' => '宫',
+        '廟' => '庙',
+        '島' => '岛',
+        '峽' => '峡',
+        '漢' => '汉',
+        '濤' => '涛',
+        '瀾' => '澜',
+        '霧' => '雾',
+        '凍' => '冻',
+        '晝' => '昼',
+        '曉' => '晓',
+        '紀' => '纪',
+        '歷' => '历',
+        '傳' => '传',
+        '話' => '话',
+        '談' => '谈',
+        '論' => '论',
+        '評' => '评',
+        '訴' => '诉',
+        '認' => '认',
+        '識' => '识',
+        '瞭' => '了',
+        '釋' => '释',
+        '證' => '证',
+        '確' => '确',
+        '決' => '决',
+        '斷' => '断',
+        '絕' => '绝',
+        '續' => '续',
+        '繼' => '继',
+        '擁' => '拥',
+        '牽' => '牵',
+        '掛' => '挂',
+        '捨' => '舍',
+        '棄' => '弃',
+        '遺' => '遗',
+        '悅' => '悦',
+        '醜' => '丑',
+        '惡' => '恶',
+        '純' => '纯',
+        '淨' => '净',
+        '濁' => '浊',
+        '亂' => '乱',
+        '雜' => '杂',
+        '簡' => '简',
+        '險' => '险',
+        '驚' => '惊',
+        '嚇' => '吓',
+        '懼' => '惧',
+        '堅' => '坚',
+        '強' => '强',
+        '軟' => '软',
+        '剛' => '刚',
+        '瘋' => '疯',
+        '癲' => '癫',
+        '癡' => '痴',
+        '塵' => '尘',
+        '燼' => '烬',
+        '燒' => '烧',
+        '滅' => '灭',
+        '燭' => '烛',
+        '組' => '组',
+        '隊' => '队',
+        '團' => '团',
+        '圓' => '圆',
+        '殘' => '残',
+        '縫' => '缝',
+        '補' => '补',
+        '復' => '复',
+        '癒' => '愈',
+        '顏' => '颜',
+        '繪' => '绘',
+        '圖' => '图',
+        '筆' => '笔',
+        '紙' => '纸',
+        '箋' => '笺',
+        '郵' => '邮',
+        '鄉' => '乡',
+        '侶' => '侣',
+        '義' => '义',
+        '禮' => '礼',
+        '態' => '态',
+        '舉' => '举',
+        '業' => '业',
+        '務' => '务',
+        '職' => '职',
+        '責' => '责',
+        '擔' => '担',
+        '當' => '当',
+        '應' => '应',
+        '該' => '该',
+        '須' => '须',
+        '準' => '准',
+        '備' => '备',
+        '預' => '预',
+        '計' => '计',
+        '劃' => '划',
+        '數' => '数',
+        '統' => '统',
+        '報' => '报',
+        '據' => '据',
+        '驗' => '验',
+        '試' => '试',
+        '測' => '测',
+        '價' => '价',
+        '錢' => '钱',
+        '幣' => '币',
+        '買' => '买',
+        '賣' => '卖',
+        '貨' => '货',
+        '貿' => '贸',
+        '廠' => '厂',
+        '產' => '产',
+        '質' => '质',
+        '標' => '标',
+        '規' => '规',
+        '則' => '则',
+        '條' => '条',
+        '協' => '协',
+        '議' => '议',
+        '廳' => '厅',
+        '簾' => '帘',
+        '鈴' => '铃',
+        '謠' => '谣',
+        '觀' => '观',
+        '眾' => '众',
+        '賞' => '赏',
+        '讚' => '赞',
+        '嘆' => '叹',
+        '現' => '现',
         _ => c,
     }
 }
@@ -222,7 +510,9 @@ pub(crate) fn is_cover_version(title: &str, artist: &str, album: &str) -> bool {
 }
 
 fn trim_title(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || "-–—|｜:：\"'「」『』《》【】[]()（）".contains(c))
+    text.trim_matches(|c: char| {
+        c.is_whitespace() || "-–—|｜:：\"'「」『』《》【】[]()（）".contains(c)
+    })
 }
 
 fn push_title(titles: &mut Vec<String>, title: &str) {
@@ -235,11 +525,30 @@ fn push_title(titles: &mut Vec<String>, title: &str) {
 
 fn video_decoration(text: &str) -> bool {
     let key = match_key(text);
-    ["official", "musicvideo", "lyricvideo", "lyrics", "officialaudio", "mv", "pv",
-        "visualizer", "完整版", "官方", "歌詞", "歌词", "字幕", "影像版", "4k", "1080p"]
-        .iter().any(|tag| key == *tag
-            || (tag.len() > 2 && (key.starts_with(*tag) || key.ends_with(*tag))))
-        || matches!(key.as_str(), "officialmv" | "officialpv" | "mv完整版" | "pv完整版")
+    [
+        "official",
+        "musicvideo",
+        "lyricvideo",
+        "lyrics",
+        "officialaudio",
+        "mv",
+        "pv",
+        "visualizer",
+        "完整版",
+        "官方",
+        "歌詞",
+        "歌词",
+        "字幕",
+        "影像版",
+        "4k",
+        "1080p",
+    ]
+    .iter()
+    .any(|tag| key == *tag || (tag.len() > 2 && (key.starts_with(*tag) || key.ends_with(*tag))))
+        || matches!(
+            key.as_str(),
+            "officialmv" | "officialpv" | "mv完整版" | "pv完整版"
+        )
 }
 
 // Only strip known video decorations, not meaningful version names (live,
@@ -261,12 +570,24 @@ fn clean_video_title(input: &str) -> String {
                 }
             }
         }
-        if !changed { break; }
+        if !changed {
+            break;
+        }
     }
     // yt-dlp titles sometimes have no brackets around a trailing MV label.
-    for suffix in [" official music video", " official video", " official mv", " official pv",
-        " lyric video", " official audio", " mv", " pv", " 官方完整版", " PV完整版", " MV完整版"]
-    {
+    for suffix in [
+        " official music video",
+        " official video",
+        " official mv",
+        " official pv",
+        " lyric video",
+        " official audio",
+        " mv",
+        " pv",
+        " 官方完整版",
+        " PV完整版",
+        " MV完整版",
+    ] {
         let suffix_lower = suffix.to_ascii_lowercase();
         if title.to_ascii_lowercase().ends_with(suffix_lower.as_str()) {
             title.truncate(title.len() - suffix.len());
@@ -278,17 +599,38 @@ fn clean_video_title(input: &str) -> String {
 
 fn version_label(text: &str) -> bool {
     let key = match_key(text);
-    ["live", "remix", "acoustic", "cover", "instrumental", "remaster", "version",
-        "現場", "现场", "翻唱", "伴奏", "混音", "純音樂", "纯音乐"]
-        .iter().any(|tag| key.starts_with(*tag) || key.ends_with(*tag))
+    [
+        "live",
+        "remix",
+        "acoustic",
+        "cover",
+        "instrumental",
+        "remaster",
+        "version",
+        "現場",
+        "现场",
+        "翻唱",
+        "伴奏",
+        "混音",
+        "純音樂",
+        "纯音乐",
+    ]
+    .iter()
+    .any(|tag| key.starts_with(*tag) || key.ends_with(*tag))
 }
 
 fn artist_parts(artist: &str) -> Vec<String> {
-    let stripped = artist.trim().strip_suffix(" - Topic").unwrap_or(artist.trim());
+    let stripped = artist
+        .trim()
+        .strip_suffix(" - Topic")
+        .unwrap_or(artist.trim());
     if stripped.is_empty() || stripped.eq_ignore_ascii_case("Unknown Artist") {
         return Vec::new();
     }
-    let separated = stripped.replace(" feat. ", "+").replace(" ft. ", "+").replace(" featuring ", "+")
+    let separated = stripped
+        .replace(" feat. ", "+")
+        .replace(" ft. ", "+")
+        .replace(" featuring ", "+")
         .replace("  ", "+");
     let mut parts = vec![stripped.to_owned()];
     for part in separated.split(['+', '&', '×', '、', ',']) {
@@ -322,14 +664,28 @@ impl LrclibHints {
             {
                 untagged = rest.trim();
             }
-            let has_han = untagged.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
-            let split = untagged.replace(" - ", "｜").replace(" – ", "｜")
-                .replace(" — ", "｜").replace(" | ", "｜").replace(" —", "｜");
-            let split = if has_han { split.replace('-', "｜") } else { split };
-            let parts: Vec<_> = split.split('｜').map(str::trim)
-                .filter(|s| !s.is_empty() && !video_decoration(s)).collect();
+            let has_han = untagged
+                .chars()
+                .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+            let split = untagged
+                .replace(" - ", "｜")
+                .replace(" – ", "｜")
+                .replace(" — ", "｜")
+                .replace(" | ", "｜")
+                .replace(" —", "｜");
+            let split = if has_han {
+                split.replace('-', "｜")
+            } else {
+                split
+            };
+            let parts: Vec<_> = split
+                .split('｜')
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !video_decoration(s))
+                .collect();
             if parts.len() >= 2 {
-                let reversed = parts.len() == 2 && artists.iter().any(|a| match_key(a) == match_key(parts[1]));
+                let reversed =
+                    parts.len() == 2 && artists.iter().any(|a| match_key(a) == match_key(parts[1]));
                 if reversed {
                     push_title(&mut titles, parts[0]);
                 } else if parts.len() == 2 && version_label(parts[1]) {
@@ -351,12 +707,22 @@ impl LrclibHints {
             push_title(&mut titles, &cleaned);
         }
         push_title(&mut titles, title);
-        Self { titles, artists, album: album.to_owned(), duration }
+        Self {
+            titles,
+            artists,
+            album: album.to_owned(),
+            duration,
+        }
     }
 
     fn from_song(song: &Song) -> Self {
-        Self::new(&song.title, &song.artist, &song.album, song.duration_secs,
-            matches!(&song.origin, SongOrigin::OnlineVideo { .. }))
+        Self::new(
+            &song.title,
+            &song.artist,
+            &song.album,
+            song.duration_secs,
+            matches!(&song.origin, SongOrigin::OnlineVideo { .. }),
+        )
     }
 
     fn artist_matches(&self, artist: &str) -> bool {
@@ -369,15 +735,32 @@ impl LrclibHints {
 
     fn title_similarity(&self, title: &str) -> u32 {
         let key = match_key(title);
-        self.titles.iter().map(|hint| similarity(&match_key(hint), &key)).max().unwrap_or(0)
+        self.titles
+            .iter()
+            .map(|hint| similarity(&match_key(hint), &key))
+            .max()
+            .unwrap_or(0)
     }
 
     fn score(&self, result: &LrclibCandidate) -> i64 {
         let title = i64::from(self.title_similarity(&result.track_name)) * 1000;
-        let artist = if self.artist_matches(&result.artist_name) { 15_000 } else { 0 };
-        let album = if !self.album.is_empty() && match_key(&self.album) == match_key(&result.album_name) { 500 } else { 0 };
+        let artist = if self.artist_matches(&result.artist_name) {
+            15_000
+        } else {
+            0
+        };
+        let album =
+            if !self.album.is_empty() && match_key(&self.album) == match_key(&result.album_name) {
+                500
+            } else {
+                0
+            };
         let delta = (result.duration_secs - self.duration).abs();
-        let duration = if delta.is_finite() { (5000.0 - delta * 100.0).max(0.0) as i64 } else { 0 };
+        let duration = if delta.is_finite() {
+            (5000.0 - delta * 100.0).max(0.0) as i64
+        } else {
+            0
+        };
         title + artist + album + duration
     }
 
@@ -396,9 +779,14 @@ impl LrclibHints {
         }
         // Similar titles may appear in the manual picker, but never
         // automatically substitute lyrics from a different song or version.
-        if !self.titles.iter().any(|title| match_key(title) == match_key(&result.track_name))
-            || !self.duration.is_finite() || self.duration <= 0.0
-            || !result.duration_secs.is_finite() || result.duration_secs <= 0.0
+        if !self
+            .titles
+            .iter()
+            .any(|title| match_key(title) == match_key(&result.track_name))
+            || !self.duration.is_finite()
+            || self.duration <= 0.0
+            || !result.duration_secs.is_finite()
+            || result.duration_secs <= 0.0
         {
             return false;
         }
@@ -413,14 +801,20 @@ impl LrclibHints {
     }
 
     fn best<'a>(&self, results: &'a [LrclibCandidate]) -> Option<&'a LrclibCandidate> {
-        let best = results.iter().filter(|r| self.acceptable(r)).max_by_key(|r| self.score(r))?;
+        let best = results
+            .iter()
+            .filter(|r| self.acceptable(r))
+            .max_by_key(|r| self.score(r))?;
         if !self.artist_matches(&best.artist_name) {
             let best_parts = artist_parts(&best.artist_name);
             // Different singers with equally plausible title/duration: leave
             // the choice to the editor rather than align the wrong lyrics.
-            if results.iter().any(|r| self.acceptable(r)
-                && !artist_parts(&r.artist_name).iter().any(|a| best_parts.iter().any(|b| match_key(a) == match_key(b))))
-            {
+            if results.iter().any(|r| {
+                self.acceptable(r)
+                    && !artist_parts(&r.artist_name)
+                        .iter()
+                        .any(|a| best_parts.iter().any(|b| match_key(a) == match_key(b)))
+            }) {
                 return None;
             }
         }
@@ -430,17 +824,28 @@ impl LrclibHints {
     fn queries(&self, raw_title: &str, raw_artist: &str) -> Vec<String> {
         let mut urls = Vec::new();
         let mut add = |query: String| {
-            if !urls.contains(&query) { urls.push(query); }
+            if !urls.contains(&query) {
+                urls.push(query);
+            }
         };
         let track = |title: &str| format!("track_name={}", urlencoding::encode(title));
-        let known = !raw_artist.trim().is_empty() && !raw_artist.eq_ignore_ascii_case("Unknown Artist");
+        let known =
+            !raw_artist.trim().is_empty() && !raw_artist.eq_ignore_ascii_case("Unknown Artist");
         if known {
-            add(format!("{}&artist_name={}", track(raw_title), urlencoding::encode(raw_artist)));
+            add(format!(
+                "{}&artist_name={}",
+                track(raw_title),
+                urlencoding::encode(raw_artist)
+            ));
         }
         if let Some(title) = self.titles.first() {
             let artist = self.artists.get(1).or(self.artists.first());
             if let Some(artist) = artist {
-                add(format!("{}&artist_name={}", track(title), urlencoding::encode(artist)));
+                add(format!(
+                    "{}&artist_name={}",
+                    track(title),
+                    urlencoding::encode(artist)
+                ));
             }
             // Title-only identifies music even if the channel name is wrong.
             add(track(title));
@@ -450,9 +855,16 @@ impl LrclibHints {
             if let Some(next) = self.titles.get(1) {
                 add(track(next));
             }
-            let keyword: String = if title.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+            let keyword: String = if title
+                .chars()
+                .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+            {
                 let chars: Vec<_> = title.chars().filter(|c| c.is_alphanumeric()).collect();
-                chars.iter().take(chars.len().div_ceil(2).max(2)).copied().collect()
+                chars
+                    .iter()
+                    .take(chars.len().div_ceil(2).max(2))
+                    .copied()
+                    .collect()
             } else {
                 title.to_owned()
             };
@@ -466,18 +878,24 @@ impl LrclibHints {
 }
 
 fn similarity(left: &str, right: &str) -> u32 {
-    if left == right { return if left.is_empty() { 0 } else { 100 }; }
+    if left == right {
+        return if left.is_empty() { 0 } else { 100 };
+    }
     let a: Vec<_> = left.chars().take(512).collect();
     let b: Vec<_> = right.chars().take(512).collect();
     let max = a.len().max(b.len());
-    if max == 0 { return 0; }
+    if max == 0 {
+        return 0;
+    }
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, x) in a.iter().enumerate() {
         let mut diagonal = row[0];
         row[0] = i + 1;
         for (j, y) in b.iter().enumerate() {
             let old = row[j + 1];
-            row[j + 1] = (old + 1).min(row[j] + 1).min(diagonal + usize::from(x != y));
+            row[j + 1] = (old + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(x != y));
             diagonal = old;
         }
     }
@@ -485,15 +903,31 @@ fn similarity(left: &str, right: &str) -> u32 {
 }
 
 fn parse_lyric_candidate(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
-    r.lines = r.plain_lyrics.as_deref().unwrap_or_default().lines()
-        .map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
-    if r.synced_lyrics.as_deref().is_some_and(|s| s.trim().is_empty()) {
+    r.lines = r
+        .plain_lyrics
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if r.synced_lyrics
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
         r.synced_lyrics = None;
     }
-    if r.lines.is_empty() && r.synced_lyrics.is_none() { None } else { Some(r) }
+    if r.lines.is_empty() && r.synced_lyrics.is_none() {
+        None
+    } else {
+        Some(r)
+    }
 }
 
-fn candidate_from_cached(entry: crate::lyrics_cache::CachedLyricPayload) -> Option<LrclibCandidate> {
+fn candidate_from_cached(
+    entry: crate::lyrics_cache::CachedLyricPayload,
+) -> Option<LrclibCandidate> {
     let synced_lyrics = entry.synced_lyrics.or(entry.yrc_lyrics);
     let raw = LrclibCandidate {
         provider: entry.provider,
@@ -555,15 +989,22 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
         return Vec::new();
     }
 
-    let provider_cache = crate::lyrics_cache::PositiveLyricsCache::new(
-        CacheDir::new().lyrics_provider_cache_dir(),
-    );
-    let primary_title = hints.titles.first().map(String::as_str).unwrap_or(&song.title);
-    let primary_artist = hints.artists.first().map(String::as_str).unwrap_or(&song.artist);
+    let provider_cache =
+        crate::lyrics_cache::PositiveLyricsCache::new(CacheDir::new().lyrics_provider_cache_dir());
+    let primary_title = hints
+        .titles
+        .first()
+        .map(String::as_str)
+        .unwrap_or(&song.title);
+    let primary_artist = hints
+        .artists
+        .first()
+        .map(String::as_str)
+        .unwrap_or(&song.artist);
     let norm_title = match_key(primary_title);
     let norm_artist = match_key(primary_artist);
-    let duration_opt = (song.duration_secs.is_finite() && song.duration_secs > 0.0)
-        .then_some(song.duration_secs);
+    let duration_opt =
+        (song.duration_secs.is_finite() && song.duration_secs > 0.0).then_some(song.duration_secs);
 
     let lrclib_cache_key =
         crate::lyrics_cache::cache_key_hash("lrclib", &norm_title, &norm_artist, duration_opt);
@@ -577,7 +1018,10 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
     if let Some(cached) = provider_cache.get(&lrclib_cache_key)
         && let Some(cand) = candidate_from_cached(cached)
     {
-        info!("[lyrics] Positive cache hit for lrclib: {}", cand.track_name);
+        info!(
+            "[lyrics] Positive cache hit for lrclib: {}",
+            cand.track_name
+        );
         push_unique_candidate(&mut results, cand);
         lrclib_hit = true;
     }
@@ -596,7 +1040,11 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
             }
             info!("[lrclib] Searching: {query}");
             let url = format!("https://lrclib.net/api/search?{query}");
-            let resp = match agent.get(&url).header("User-Agent", "Nightingale/1.0").call() {
+            let resp = match agent
+                .get(&url)
+                .header("User-Agent", "Nightingale/1.0")
+                .call()
+            {
                 Ok(r) => r,
                 Err(e) => {
                     warn!("[lrclib] Search request failed: {e}");
@@ -645,7 +1093,10 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
         if let Some(cached) = provider_cache.get(&netease_cache_key)
             && let Some(cand) = candidate_from_cached(cached)
         {
-            info!("[lyrics] Positive cache hit for netease: {}", cand.track_name);
+            info!(
+                "[lyrics] Positive cache hit for netease: {}",
+                cand.track_name
+            );
             push_unique_candidate(&mut results, cand);
         } else {
             let simp_title = to_simplified_chinese(primary_title);
@@ -1037,7 +1488,8 @@ fn write_lyrics_json(
 /// original-language human CC, LRCLIB, original-language automatic CC, ASR.
 pub(crate) fn fetch_automatic_lyrics(song: &Song, cache: &CacheDir) -> Option<PathBuf> {
     let existing = cache.lyrics_path(&song.file_hash);
-    if std::fs::read(&existing).ok()
+    if std::fs::read(&existing)
+        .ok()
         .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
         .is_some_and(|lyrics| lyrics.lines.iter().any(|line| !line.trim().is_empty()))
     {
@@ -1062,14 +1514,28 @@ fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathBuf> {
     // Use synced-only records as plain text when necessary. Line positions
     // are aligned to this video's actual audio, not copied from another MV.
     let lines: Vec<String> = if pick.lines.is_empty() {
-        let parsed = pick.synced_lyrics.as_deref().and_then(|lrc| lrc::parse_lrc(lrc).ok())?;
-        parsed.segments.into_iter().map(|segment| segment.text)
-            .filter(|line| !line.trim().is_empty()).collect()
+        let parsed = pick
+            .synced_lyrics
+            .as_deref()
+            .and_then(|lrc| lrc::parse_lrc(lrc).ok())?;
+        parsed
+            .segments
+            .into_iter()
+            .map(|segment| segment.text)
+            .filter(|line| !line.trim().is_empty())
+            .collect()
     } else {
         pick.lines.clone()
     };
-    if lines.is_empty() { return None; }
-    info!("[lrclib] Extracted {} lines from \"{}\" by \"{}\"", lines.len(), pick.track_name, pick.artist_name);
+    if lines.is_empty() {
+        return None;
+    }
+    info!(
+        "[lrclib] Extracted {} lines from \"{}\" by \"{}\"",
+        lines.len(),
+        pick.track_name,
+        pick.artist_name
+    );
     match write_lyrics_file(cache, &song.file_hash, &lines) {
         Ok(out) => Some(out),
         Err(e) => {
@@ -1085,24 +1551,41 @@ mod lrclib_search_tests {
     use serde_json::json;
 
     fn candidate(title: &str, artist: &str, duration: f64) -> LrclibCandidate {
-        parse_lyric_candidate(serde_json::from_value(json!({
-            "trackName": title, "artistName": artist, "duration": duration,
-            "albumName": "", "plainLyrics": "Test text", "syncedLyrics": null
-        })).unwrap()).unwrap()
+        parse_lyric_candidate(
+            serde_json::from_value(json!({
+                "trackName": title, "artistName": artist, "duration": duration,
+                "albumName": "", "plainLyrics": "Test text", "syncedLyrics": null
+            }))
+            .unwrap(),
+        )
+        .unwrap()
     }
 
     #[test]
     fn noisy_video_title_and_uploader_can_find_a_clean_track() {
-        let hints = LrclibHints::new("高捷少女之歌-下一站與你-PV完整版", "Video Channel", "YouTube", 235.0, true);
+        let hints = LrclibHints::new(
+            "高捷少女之歌-下一站與你-PV完整版",
+            "Video Channel",
+            "YouTube",
+            235.0,
+            true,
+        );
         let good = candidate("下一站・與你", "KSP + 薛南", 235.0);
         let wrong = candidate("其他歌曲", "Video Channel", 235.0);
         assert_eq!(hints.title_similarity(&good.track_name), 100);
-        assert!(hints.queries("高捷少女之歌-下一站與你-PV完整版", "Video Channel")
-            .iter().any(|q| q == &format!("track_name={}", urlencoding::encode("下一站與你"))));
+        assert!(
+            hints
+                .queries("高捷少女之歌-下一站與你-PV完整版", "Video Channel")
+                .iter()
+                .any(|q| q == &format!("track_name={}", urlencoding::encode("下一站與你")))
+        );
         // LRCLIB stores alternate releases with equivalent artist spellings.
-        let results = vec![wrong, good,
+        let results = vec![
+            wrong,
+            good,
             candidate("下一站．與你", "KSP   薛南", 235.0),
-            candidate("下一站.與你", "KSP", 235.0)];
+            candidate("下一站.與你", "KSP", 235.0),
+        ];
         assert!(hints.best(&results).is_some());
     }
 
@@ -1110,20 +1593,45 @@ mod lrclib_search_tests {
     fn unknown_artist_still_searches_and_ambiguous_versions_do_not_auto_match() {
         let hints = LrclibHints::new("Example Song", "Unknown Artist", "", 180.0, true);
         assert!(!hints.queries("Example Song", "Unknown Artist").is_empty());
-        assert!(hints.best(&[candidate("Example Song", "Singer 1", 180.0),
-            candidate("Example Song", "Singer 2", 181.0)]).is_none());
-        assert!(hints.best(&[candidate("Example Song", "Singer 1", 260.0)]).is_none());
-        assert!(hints.best(&[candidate("Example Songs", "Singer 1", 180.0)]).is_none());
+        assert!(
+            hints
+                .best(&[
+                    candidate("Example Song", "Singer 1", 180.0),
+                    candidate("Example Song", "Singer 2", 181.0)
+                ])
+                .is_none()
+        );
+        assert!(
+            hints
+                .best(&[candidate("Example Song", "Singer 1", 260.0)])
+                .is_none()
+        );
+        assert!(
+            hints
+                .best(&[candidate("Example Songs", "Singer 1", 180.0)])
+                .is_none()
+        );
     }
 
     #[test]
     fn artist_and_duration_rank_the_correct_record() {
-        let hints = LrclibHints::new("KSP - Example Song (Official MV)", "Upload Channel", "", 235.0, true);
-        let results = vec![candidate("Example Song", "Another Artist", 235.0),
-            candidate("Example Song", "KSP + Guest", 238.0)];
+        let hints = LrclibHints::new(
+            "KSP - Example Song (Official MV)",
+            "Upload Channel",
+            "",
+            235.0,
+            true,
+        );
+        let results = vec![
+            candidate("Example Song", "Another Artist", 235.0),
+            candidate("Example Song", "KSP + Guest", 238.0),
+        ];
         assert_eq!(hints.best(&results).unwrap().artist_name, "KSP + Guest");
         let live = LrclibHints::new("Example Song - Live", "KSP", "", 235.0, true);
-        assert!(live.best(&[candidate("Live", "Example Song", 235.0)]).is_none());
+        assert!(
+            live.best(&[candidate("Live", "Example Song", 235.0)])
+                .is_none()
+        );
     }
 
     #[test]
@@ -1131,11 +1639,18 @@ mod lrclib_search_tests {
         let synced = serde_json::from_value(json!({
             "trackName": "Example", "artistName": "Singer", "duration": 235,
             "plainLyrics": null, "syncedLyrics": "[00:01.00]Test text"
-        })).unwrap();
-        assert!(parse_lyric_candidate(synced).unwrap().synced_lyrics.is_some());
+        }))
+        .unwrap();
+        assert!(
+            parse_lyric_candidate(synced)
+                .unwrap()
+                .synced_lyrics
+                .is_some()
+        );
         let instrumental = serde_json::from_value(json!({
             "trackName": "Example", "plainLyrics": null, "syncedLyrics": null
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(parse_lyric_candidate(instrumental).is_none());
     }
 

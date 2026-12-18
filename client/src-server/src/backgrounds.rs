@@ -98,8 +98,12 @@ pub(crate) async fn handle_upload(
     multipart: Multipart,
 ) -> Result<Json<AppConfig>, UploadError> {
     let (upload, original_name, name) = read_upload(headers, multipart, false).await?;
-    let config = tokio::task::spawn_blocking(move || app_core::import_custom_background_file(upload.path.clone(), original_name, name))
-        .await.map_err(|e| UploadError::internal(e.to_string()))?.map_err(UploadError::bad_request)?;
+    let config = tokio::task::spawn_blocking(move || {
+        app_core::import_custom_background_file(upload.path.clone(), original_name, name)
+    })
+    .await
+    .map_err(|e| UploadError::internal(e.to_string()))?
+    .map_err(UploadError::bad_request)?;
     Ok(Json(config))
 }
 
@@ -109,11 +113,20 @@ pub(crate) async fn handle_remote_upload(
     multipart: Multipart,
 ) -> Result<Json<serde_json::Value>, UploadError> {
     let (upload, original_name, name) = read_upload(headers, multipart, true).await?;
-    tokio::task::spawn_blocking(move || app_core::replace_temporary_background(upload.path.clone(), original_name, name))
-        .await.map_err(|e| UploadError::internal(e.to_string()))?.map_err(UploadError::bad_request)?;
+    tokio::task::spawn_blocking(move || {
+        app_core::replace_temporary_background(upload.path.clone(), original_name, name)
+    })
+    .await
+    .map_err(|e| UploadError::internal(e.to_string()))?
+    .map_err(UploadError::bad_request)?;
     app_api::notify_temporary_background_changed(&state.commands);
-    let result = app_api::dispatch(state.commands, "load_remote_backgrounds", serde_json::Value::Null).await
-        .map_err(|e| UploadError::bad_request(e.to_string()))?;
+    let result = app_api::dispatch(
+        state.commands,
+        "load_remote_backgrounds",
+        serde_json::Value::Null,
+    )
+    .await
+    .map_err(|e| UploadError::bad_request(e.to_string()))?;
     Ok(Json(result))
 }
 
@@ -146,7 +159,9 @@ async fn read_upload(
                 let kind = app_core::custom_background_kind_for_name(&file_name)
                     .map_err(UploadError::bad_request)?;
                 if remote && kind == app_core::CustomBackgroundKind::Shader {
-                    return Err(UploadError::bad_request("remote uploads must be images or videos"));
+                    return Err(UploadError::bad_request(
+                        "remote uploads must be images or videos",
+                    ));
                 }
                 let file_limit = app_core::custom_background_max_bytes(kind);
                 let upload = TemporaryUpload::new();

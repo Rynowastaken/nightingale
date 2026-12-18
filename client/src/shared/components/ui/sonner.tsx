@@ -1,13 +1,14 @@
 import {
   CircleCheckIcon,
   InfoIcon,
-  TriangleAlertIcon,
-  OctagonXIcon,
   Loader2Icon,
+  OctagonXIcon,
+  TriangleAlertIcon,
 } from 'lucide-react';
-import { useTheme } from 'next-themes';
 import type { CSSProperties } from 'react';
 import { Toaster as Sonner, type ToasterProps } from 'sonner';
+
+import { useTheme } from '@/app/providers/theme-context';
 
 type ToasterStyle = CSSProperties & {
   '--normal-bg': string;
@@ -25,12 +26,10 @@ const TOASTER_STYLE: ToasterStyle = {
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme } = useTheme();
-  const sonnerTheme =
-    theme === 'dark' || theme === 'light' || theme === 'system' ? theme : 'system';
 
   return (
     <Sonner
-      theme={sonnerTheme}
+      theme={theme}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,

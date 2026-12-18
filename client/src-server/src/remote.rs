@@ -1,4 +1,9 @@
-use std::{collections::HashMap, io::Write, sync::Mutex, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    io::Write,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use axum::{
     extract::{Request, State},
@@ -13,7 +18,10 @@ use serde_json::json;
 use crate::state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RoomRole { Operator, Guest }
+pub(crate) enum RoomRole {
+    Operator,
+    Guest,
+}
 
 #[derive(Clone)]
 pub(crate) struct Principal {
@@ -80,7 +88,6 @@ pub(crate) const REMOTE_COMMANDS: &[&str] = &[
     "delete_profile",
 ];
 
-
 /// Detects whether the client reached this server over HTTPS (via a reverse
 /// proxy setting `X-Forwarded-Proto: https` or `Forwarded: ...;proto=https`).
 pub(crate) fn is_secure_request(headers: &HeaderMap) -> bool {
@@ -112,14 +119,21 @@ pub(crate) struct AuthStore {
     attempts: Mutex<Vec<Instant>>,
 }
 
-fn random_id() -> String { app_core::RemoteControl::default().token }
+fn random_id() -> String {
+    app_core::RemoteControl::default().token
+}
 
 fn admin_password() -> Option<String> {
     if let Ok(password) = std::env::var("NIGHTINGALE_ADMIN_PASSWORD")
-        .or_else(|_| std::env::var("NIGHTINGALE_OPERATOR_PASSWORD")) {
-        if !password.trim().is_empty() { return Some(password); }
+        .or_else(|_| std::env::var("NIGHTINGALE_OPERATOR_PASSWORD"))
+    {
+        if !password.trim().is_empty() {
+            return Some(password);
+        }
     }
-    let password = std::fs::read_to_string(app_core::default_nightingale_dir().join("admin-password.txt")).ok()?;
+    let password =
+        std::fs::read_to_string(app_core::default_nightingale_dir().join("admin-password.txt"))
+            .ok()?;
     let password = password.trim().to_owned();
     (!password.is_empty()).then_some(password)
 }
@@ -153,7 +167,10 @@ pub fn set_initial_admin_password(password: &str) -> Result<(), String> {
         options.mode(0o600);
     }
     let mut file = options.open(&path).map_err(|error| error.to_string())?;
-    if let Err(error) = file.write_all(password.as_bytes()).and_then(|()| file.sync_all()) {
+    if let Err(error) = file
+        .write_all(password.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
         drop(file);
         let _ = std::fs::remove_file(&path);
         return Err(error.to_string());
@@ -163,77 +180,141 @@ pub fn set_initial_admin_password(password: &str) -> Result<(), String> {
 
 impl AuthStore {
     pub(crate) fn new() -> Self {
-        Self { password: admin_password(), sessions: Mutex::new(HashMap::new()), attempts: Mutex::new(Vec::new()) }
+        Self {
+            password: admin_password(),
+            sessions: Mutex::new(HashMap::new()),
+            attempts: Mutex::new(Vec::new()),
+        }
     }
 
     fn create(&self, role: RoomRole) -> Option<Principal> {
         let mut sessions = self.sessions.lock().ok()?;
         let now = Instant::now();
         sessions.retain(|_, session| session.expires > now);
-        if sessions.len() >= 4096 { return None; }
+        if sessions.len() >= 4096 {
+            return None;
+        }
         let session = Principal {
-            role, owner_id: random_id(), token: random_id(),
-            expires: now + Duration::from_secs(if role == RoomRole::Operator { ADMIN_AGE } else { USER_AGE }),
+            role,
+            owner_id: random_id(),
+            token: random_id(),
+            expires: now
+                + Duration::from_secs(if role == RoomRole::Operator {
+                    ADMIN_AGE
+                } else {
+                    USER_AGE
+                }),
         };
         sessions.insert(session.token.clone(), session.clone());
         Some(session)
     }
 
     fn find(&self, headers: &HeaderMap, role: RoomRole) -> Option<Principal> {
-        let name = if role == RoomRole::Operator { ADMIN_COOKIE } else { USER_COOKIE };
+        let name = if role == RoomRole::Operator {
+            ADMIN_COOKIE
+        } else {
+            USER_COOKIE
+        };
         let token = cookie(headers, name)?;
-        self.sessions.lock().ok()?.get(token)
-            .filter(|session| session.role == role && session.expires > Instant::now()).cloned()
+        self.sessions
+            .lock()
+            .ok()?
+            .get(token)
+            .filter(|session| session.role == role && session.expires > Instant::now())
+            .cloned()
     }
 
     pub(crate) fn valid(&self, principal: &Principal) -> bool {
         self.sessions.lock().ok().is_some_and(|sessions| {
-            sessions.get(&principal.token).is_some_and(|session| session.expires > Instant::now())
+            sessions
+                .get(&principal.token)
+                .is_some_and(|session| session.expires > Instant::now())
         })
     }
 
     fn revoke(&self, principal: &Principal) {
-        if let Ok(mut sessions) = self.sessions.lock() { sessions.remove(&principal.token); }
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.remove(&principal.token);
+        }
     }
 }
 
 fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers.get(header::COOKIE)?.to_str().ok()?.split(';')
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(key, _)| *key == name).map(|(_, value)| value)
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value)
 }
 
 fn query<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
-    query?.split('&').filter_map(|pair| pair.split_once('='))
-        .find(|(name, _)| *name == key).map(|(_, value)| value)
+    query?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| value)
 }
 
 fn cookie_value(headers: &HeaderMap, role: RoomRole, token: &str, age: u64) -> String {
-    let name = if role == RoomRole::Operator { ADMIN_COOKIE } else { USER_COOKIE };
-    let secure = if is_secure_request(headers) { "; Secure" } else { "" };
+    let name = if role == RoomRole::Operator {
+        ADMIN_COOKIE
+    } else {
+        USER_COOKIE
+    };
+    let secure = if is_secure_request(headers) {
+        "; Secure"
+    } else {
+        ""
+    };
     format!("{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
 }
 
 fn set_cookie(response: &mut Response, value: &str) {
-    if let Ok(value) = HeaderValue::from_str(value) { response.headers_mut().append(header::SET_COOKIE, value); }
+    if let Ok(value) = HeaderValue::from_str(value) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
 }
 
 fn same_origin(headers: &HeaderMap) -> bool {
-    if headers.get("sec-fetch-site").is_some_and(|v| v == "cross-site" || v == "same-site") { return false; }
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "cross-site" || v == "same-site")
+    {
+        return false;
+    }
     if let Some(origin) = headers.get(header::ORIGIN) {
-        let Ok(origin) = origin.to_str() else { return false; };
-        let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else { return false; };
-        let scheme = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).unwrap_or("http");
+        let Ok(origin) = origin.to_str() else {
+            return false;
+        };
+        let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+            return false;
+        };
+        let scheme = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("http");
         return origin == format!("{scheme}://{host}");
     }
     true
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
-    left.len() == right.len() && left.bytes().zip(right.bytes()).fold(0_u8, |acc, (a,b)| acc | (a ^ b)) == 0
+    left.len() == right.len()
+        && left
+            .bytes()
+            .zip(right.bytes())
+            .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
 }
 
-pub(crate) async fn protected_room(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+pub(crate) async fn protected_room(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let path = request.uri().path();
     let get = request.method() == Method::GET;
     if (!get || path == "/ws") && !same_origin(request.headers()) {
@@ -245,33 +326,76 @@ pub(crate) async fn protected_room(State(state): State<AppState>, mut request: R
             if expected.is_empty() || !constant_time_eq(token, &expected) {
                 return (StatusCode::UNAUTHORIZED, "Invalid room link").into_response();
             }
-            let session = state.auth.find(request.headers(), RoomRole::Guest)
+            let session = state
+                .auth
+                .find(request.headers(), RoomRole::Guest)
                 .or_else(|| state.auth.create(RoomRole::Guest));
-            let Some(session) = session else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+            let Some(session) = session else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
             let mut response = Redirect::to("/q").into_response();
-            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            set_cookie(&mut response, &cookie_value(request.headers(), RoomRole::Guest, &session.token, USER_AGE));
-            response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            set_cookie(
+                &mut response,
+                &cookie_value(request.headers(), RoomRole::Guest, &session.token, USER_AGE),
+            );
+            response.headers_mut().insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
             return response;
         }
     }
-    let user_surface = request.headers().get("x-nightingale-surface").is_some_and(|v| v == "user")
+    let user_surface = request
+        .headers()
+        .get("x-nightingale-surface")
+        .is_some_and(|v| v == "user")
         || query(request.uri().query(), "surface") == Some("user");
     let principal = if user_surface {
         state.auth.find(request.headers(), RoomRole::Guest)
     } else {
-        state.auth.find(request.headers(), RoomRole::Operator)
+        state
+            .auth
+            .find(request.headers(), RoomRole::Operator)
             .or_else(|| state.auth.find(request.headers(), RoomRole::Guest))
     };
-    let public = (get && (matches!(path, "/q" | "/q/" | "/admin" | "/admin/" | "/api/room-session" | "/favicon.png" | "/favicon.ico" | "/apple-touch-icon.png") || path.starts_with("/assets/")))
+    let public = (get
+        && (matches!(
+            path,
+            "/q" | "/q/"
+                | "/admin"
+                | "/admin/"
+                | "/api/room-session"
+                | "/favicon.png"
+                | "/favicon.ico"
+                | "/apple-touch-icon.png"
+        ) || path.starts_with("/assets/")))
         || (request.method() == Method::POST && path == "/api/admin/login");
     if !public {
         let Some(ref principal) = principal else {
-            return if get && !path.starts_with("/api/") && !path.starts_with("/media/") && path != "/ws" { Redirect::to("/admin").into_response() } else { StatusCode::UNAUTHORIZED.into_response() };
+            return if get
+                && !path.starts_with("/api/")
+                && !path.starts_with("/media/")
+                && path != "/ws"
+            {
+                Redirect::to("/admin").into_response()
+            } else {
+                StatusCode::UNAUTHORIZED.into_response()
+            };
         };
-        if principal.role == RoomRole::Guest && !(matches!(path, "/ws" | "/api/asset")
-            || path.strip_prefix("/api/cmd/").is_some_and(app_api::user_command_allowed)) {
-            return if get && !path.starts_with("/api/") && !path.starts_with("/media/") { Redirect::to("/admin").into_response() } else { StatusCode::FORBIDDEN.into_response() };
+        if principal.role == RoomRole::Guest
+            && !(matches!(path, "/ws" | "/api/asset")
+                || path
+                    .strip_prefix("/api/cmd/")
+                    .is_some_and(app_api::user_command_allowed))
+        {
+            return if get && !path.starts_with("/api/") && !path.starts_with("/media/") {
+                Redirect::to("/admin").into_response()
+            } else {
+                StatusCode::FORBIDDEN.into_response()
+            };
         }
     }
     if let Some(principal) = principal {
@@ -280,50 +404,84 @@ pub(crate) async fn protected_room(State(state): State<AppState>, mut request: R
     }
     let mut response = next.run(request).await;
     if !response.headers().contains_key(header::CACHE_CONTROL) {
-        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
 }
 
-pub(crate) async fn full_session(principal: Option<axum::Extension<Principal>>) -> Json<serde_json::Value> {
+pub(crate) async fn full_session(
+    principal: Option<axum::Extension<Principal>>,
+) -> Json<serde_json::Value> {
     let Json(mut value) = session(principal).await;
     value["fullHost"] = json!(true);
     Json(value)
 }
 
-pub(crate) async fn session(principal: Option<axum::Extension<Principal>>) -> Json<serde_json::Value> {
+pub(crate) async fn session(
+    principal: Option<axum::Extension<Principal>>,
+) -> Json<serde_json::Value> {
     Json(match principal {
-        Some(axum::Extension(p)) => json!({"role": if p.role == RoomRole::Operator { "admin" } else { "user" }, "ownerId": p.owner_id}),
+        Some(axum::Extension(p)) => {
+            json!({"role": if p.role == RoomRole::Operator { "admin" } else { "user" }, "ownerId": p.owner_id})
+        }
         None => json!({"role": null}),
     })
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Login { password: String }
+pub(crate) struct Login {
+    password: String,
+}
 
-pub(crate) async fn login(State(state): State<AppState>, headers: HeaderMap, Json(login): Json<Login>) -> Response {
-    let Some(password) = state.auth.password.clone().or_else(admin_password) else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+pub(crate) async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(login): Json<Login>,
+) -> Response {
+    let Some(password) = state.auth.password.clone().or_else(admin_password) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     {
-        let Ok(mut attempts) = state.auth.attempts.lock() else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+        let Ok(mut attempts) = state.auth.attempts.lock() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
         let now = Instant::now();
         attempts.retain(|time| now.duration_since(*time) < Duration::from_secs(60));
-        if attempts.len() >= 10 { return StatusCode::TOO_MANY_REQUESTS.into_response(); }
+        if attempts.len() >= 10 {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
         if !constant_time_eq(&password, &login.password) {
             attempts.push(now);
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
-    if let Some(old) = state.auth.find(&headers, RoomRole::Operator) { state.auth.revoke(&old); }
-    let Some(session) = state.auth.create(RoomRole::Operator) else { return StatusCode::SERVICE_UNAVAILABLE.into_response(); };
+    if let Some(old) = state.auth.find(&headers, RoomRole::Operator) {
+        state.auth.revoke(&old);
+    }
+    let Some(session) = state.auth.create(RoomRole::Operator) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let mut response = StatusCode::NO_CONTENT.into_response();
-    set_cookie(&mut response, &cookie_value(&headers, RoomRole::Operator, &session.token, ADMIN_AGE));
+    set_cookie(
+        &mut response,
+        &cookie_value(&headers, RoomRole::Operator, &session.token, ADMIN_AGE),
+    );
     response
 }
 
-pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap, axum::Extension(principal): axum::Extension<Principal>) -> Response {
+pub(crate) async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::Extension(principal): axum::Extension<Principal>,
+) -> Response {
     state.auth.revoke(&principal);
     let mut response = StatusCode::NO_CONTENT.into_response();
-    set_cookie(&mut response, &cookie_value(&headers, RoomRole::Operator, "", 0));
+    set_cookie(
+        &mut response,
+        &cookie_value(&headers, RoomRole::Operator, "", 0),
+    );
     response
 }
 
@@ -347,9 +505,15 @@ mod tests {
             sessions: Mutex::new(HashMap::new()),
             attempts: Mutex::new(Vec::new()),
         };
-        let Some(first) = auth.create(RoomRole::Operator) else { panic!("first admin session failed") };
-        let Some(second) = auth.create(RoomRole::Operator) else { panic!("second admin session failed") };
-        let Some(third) = auth.create(RoomRole::Operator) else { panic!("third admin session failed") };
+        let Some(first) = auth.create(RoomRole::Operator) else {
+            panic!("first admin session failed")
+        };
+        let Some(second) = auth.create(RoomRole::Operator) else {
+            panic!("second admin session failed")
+        };
+        let Some(third) = auth.create(RoomRole::Operator) else {
+            panic!("third admin session failed")
+        };
         assert_ne!(first.token, second.token);
         assert_ne!(second.token, third.token);
         assert!(auth.valid(&first));
@@ -363,17 +527,38 @@ mod tests {
 
     #[test]
     fn separate_user_sessions_and_admin_cookie() {
-        let auth = AuthStore { password: None, sessions: Mutex::new(HashMap::new()), attempts: Mutex::new(Vec::new()) };
-        let Some(a) = auth.create(RoomRole::Guest) else { panic!("session creation failed") };
-        let Some(b) = auth.create(RoomRole::Guest) else { panic!("session creation failed") };
-        let Some(admin) = auth.create(RoomRole::Operator) else { panic!("session creation failed") };
+        let auth = AuthStore {
+            password: None,
+            sessions: Mutex::new(HashMap::new()),
+            attempts: Mutex::new(Vec::new()),
+        };
+        let Some(a) = auth.create(RoomRole::Guest) else {
+            panic!("session creation failed")
+        };
+        let Some(b) = auth.create(RoomRole::Guest) else {
+            panic!("session creation failed")
+        };
+        let Some(admin) = auth.create(RoomRole::Operator) else {
+            panic!("session creation failed")
+        };
         assert_ne!(a.owner_id, b.owner_id);
         assert_ne!(a.owner_id, a.token);
         let mut headers = HeaderMap::new();
-        let Ok(value) = HeaderValue::from_str(&format!("{USER_COOKIE}={}; {ADMIN_COOKIE}={}", a.token, admin.token)) else { panic!("invalid cookie") };
+        let Ok(value) = HeaderValue::from_str(&format!(
+            "{USER_COOKIE}={}; {ADMIN_COOKIE}={}",
+            a.token, admin.token
+        )) else {
+            panic!("invalid cookie")
+        };
         headers.insert(header::COOKIE, value);
-        assert_eq!(auth.find(&headers, RoomRole::Guest).map(|p| p.owner_id), Some(a.owner_id.clone()));
-        assert_eq!(auth.find(&headers, RoomRole::Operator).map(|p| p.owner_id), Some(admin.owner_id.clone()));
+        assert_eq!(
+            auth.find(&headers, RoomRole::Guest).map(|p| p.owner_id),
+            Some(a.owner_id.clone())
+        );
+        assert_eq!(
+            auth.find(&headers, RoomRole::Operator).map(|p| p.owner_id),
+            Some(admin.owner_id.clone())
+        );
         auth.revoke(&admin);
         assert!(!auth.valid(&admin));
         assert!(auth.valid(&a));

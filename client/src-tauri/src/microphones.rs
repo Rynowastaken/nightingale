@@ -2,7 +2,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use tauri::ipc::Channel;
 use tracing::{info, warn};
@@ -241,12 +241,11 @@ struct MicCapture {
     thread: JoinHandle<()>,
 }
 
-static MIC_CAPTURES: once_cell::sync::Lazy<Mutex<HashMap<String, MicCapture>>> =
-    once_cell::sync::Lazy::new(|| Mutex::new(HashMap::new()));
+static MIC_CAPTURES: LazyLock<Mutex<HashMap<String, MicCapture>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Serializes start/stop so concurrent IPC dispatches can't interleave a
 /// teardown with a fresh spawn.
-static MIC_OP_LOCK: once_cell::sync::Lazy<Mutex<()>> =
-    once_cell::sync::Lazy::new(|| Mutex::new(()));
+static MIC_OP_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn stop_internal(capture_id: &str) {
     let capture = {

@@ -760,7 +760,6 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
     !secret.is_empty() && !secret::is_encrypted(secret)
 }
 
-
 #[cfg(test)]
 mod migration_tests {
     use super::*;
@@ -784,7 +783,8 @@ mod migration_tests {
             "align_backend": "whisperx",
             "asr_engine": "whisper"
         }"#;
-        let mut cfg: AppConfig = serde_json::from_str(raw).expect("legacy config should deserialize");
+        let mut cfg: AppConfig =
+            serde_json::from_str(raw).expect("legacy config should deserialize");
         assert_eq!(cfg.config_schema_version, None);
         assert!(cfg.migrate_settings());
         assert_eq!(cfg.config_schema_version, Some(CONFIG_SCHEMA_VERSION));

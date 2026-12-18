@@ -157,9 +157,15 @@ impl AnalysisProgressSnapshot {
         let now = now_epoch_ms();
         let started_at_ms = previous.and_then(|p| p.started_at_ms);
         let elapsed_ms = started_at_ms.map(|s| now.saturating_sub(s)).unwrap_or(0);
-        let stage = error_stage.clone().or_else(|| previous.and_then(|p| p.stage.clone()));
-        let stage_label = previous.and_then(|p| p.stage_label.clone()).or_else(|| stage.clone());
-        let model_name = error_model.clone().or_else(|| previous.and_then(|p| p.model_name.clone()));
+        let stage = error_stage
+            .clone()
+            .or_else(|| previous.and_then(|p| p.stage.clone()));
+        let stage_label = previous
+            .and_then(|p| p.stage_label.clone())
+            .or_else(|| stage.clone());
+        let model_name = error_model
+            .clone()
+            .or_else(|| previous.and_then(|p| p.model_name.clone()));
         Self {
             file_hash: file_hash.to_string(),
             status: AnalysisJobState::Failed,
@@ -316,18 +322,20 @@ impl AnalysisQueue {
         let mut progress = get_analysis_progress();
         // Ensure any DB-persisted entry (e.g. after server restart) also has a snapshot.
         for (hash, status) in &entries {
-            progress.entry(hash.clone()).or_insert_with(|| match status {
-                QueuedStatus::Queued => AnalysisProgressSnapshot::queued(hash),
-                QueuedStatus::Analyzing(pct) => {
-                    let mut snap = AnalysisProgressSnapshot::running_initial(hash);
-                    snap.overall_pct = Some(*pct as u32);
-                    snap.indeterminate = *pct == 0;
-                    snap
-                }
-                QueuedStatus::Failed(msg) => {
-                    AnalysisProgressSnapshot::failed(hash, msg.clone(), None, None, None)
-                }
-            });
+            progress
+                .entry(hash.clone())
+                .or_insert_with(|| match status {
+                    QueuedStatus::Queued => AnalysisProgressSnapshot::queued(hash),
+                    QueuedStatus::Analyzing(pct) => {
+                        let mut snap = AnalysisProgressSnapshot::running_initial(hash);
+                        snap.overall_pct = Some(*pct as u32);
+                        snap.indeterminate = *pct == 0;
+                        snap
+                    }
+                    QueuedStatus::Failed(msg) => {
+                        AnalysisProgressSnapshot::failed(hash, msg.clone(), None, None, None)
+                    }
+                });
         }
         Self { entries, progress }
     }
@@ -690,7 +698,8 @@ pub(crate) fn mark_stems_only(file_hash: &str) {
 /// Prevent deletion while this hash is queued or actively being analyzed.
 pub(crate) fn with_idle_song<T>(hash: &str, action: impl FnOnce() -> T) -> Option<T> {
     let state = lock_unpoisoned(&ANALYZER);
-    if state.active_hash.as_deref() == Some(hash) || state.queue.iter().any(|queued| queued == hash) {
+    if state.active_hash.as_deref() == Some(hash) || state.queue.iter().any(|queued| queued == hash)
+    {
         return None;
     }
     Some(action())
@@ -916,7 +925,11 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         publish_progress_snapshot(AnalysisProgressSnapshot::cancelled(hash, prev.as_ref()));
     }
 
-    if interrupt && let Some(mut stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref().and_then(|s| s.try_clone().ok()) {
+    if interrupt
+        && let Some(mut stream) = lock_unpoisoned(&SERVER_INTERRUPT)
+            .as_ref()
+            .and_then(|s| s.try_clone().ok())
+    {
         for hash in &affected {
             let cancel_cmd = serde_json::json!({ "type": "cancel", "hash": hash });
             if let Ok(line) = serde_json::to_string(&cancel_cmd) {
@@ -1355,7 +1368,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                 *guard = None;
                 return;
             }
-            Ok(SongResult::Oom { msg, error_stage, error_model }) => {
+            Ok(SongResult::Oom {
+                msg,
+                error_stage,
+                error_model,
+            }) => {
                 warn!("[analyzer] CUDA OOM, killing server to free GPU memory");
                 *guard = None;
 
@@ -1377,7 +1394,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                 ));
                 return;
             }
-            Ok(SongResult::Error { msg, error_stage, error_model }) => {
+            Ok(SongResult::Error {
+                msg,
+                error_stage,
+                error_model,
+            }) => {
                 update_queue_status(file_hash, QueuedStatus::Failed(msg.clone()));
                 let prev = previous_progress_snapshot(file_hash);
                 publish_progress_snapshot(AnalysisProgressSnapshot::failed(
@@ -1437,7 +1458,10 @@ fn finalize_song(file_hash: &str, cache: &CacheDir) {
             Some(meta.tempo),
         );
         let prev = previous_progress_snapshot(file_hash);
-        publish_progress_snapshot(AnalysisProgressSnapshot::completed(file_hash, prev.as_ref()));
+        publish_progress_snapshot(AnalysisProgressSnapshot::completed(
+            file_hash,
+            prev.as_ref(),
+        ));
         info!("[analyzer] Analysis complete for {file_hash}");
     } else {
         let err_msg = "Transcript file not found after analysis".to_string();
@@ -1806,9 +1830,7 @@ fn send_and_monitor(
                         .or_else(|| prev.as_ref().and_then(|p| p.started_at_ms))
                         .or(Some(now));
                     let resolved_elapsed = elapsed_ms.unwrap_or_else(|| {
-                        resolved_started
-                            .map(|s| now.saturating_sub(s))
-                            .unwrap_or(0)
+                        resolved_started.map(|s| now.saturating_sub(s)).unwrap_or(0)
                     });
                     let job_state = match status.as_deref() {
                         Some("queued") => AnalysisJobState::Queued,
@@ -1879,7 +1901,6 @@ fn send_and_monitor(
     }
 }
 
-
 // ─── Miyoria pitch reference, scoring, and model management IPC ──────
 
 /// Load the cached 50 Hz RMVPE pitch reference JSON for a song, if present.
@@ -1890,8 +1911,7 @@ pub fn load_pitch_reference(file_hash: &str) -> Result<Option<serde_json::Value>
     if !path.is_file() {
         return Ok(None);
     }
-    let bytes = std::fs::read(&path)
-        .map_err(|e| format!("Failed to read pitch reference: {e}"))?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read pitch reference: {e}"))?;
     let val: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Failed to parse pitch reference JSON: {e}"))?;
     Ok(Some(val))
@@ -2058,7 +2078,8 @@ mod tests {
             "elapsed_ms": 5000,
             "heartbeat": false
         }"#;
-        let parsed: ServerEvent = serde_json::from_str(determinate_json).expect("determinate parse");
+        let parsed: ServerEvent =
+            serde_json::from_str(determinate_json).expect("determinate parse");
         match parsed {
             ServerEvent::Progress {
                 pct,
@@ -2157,7 +2178,10 @@ mod tests {
         publish_progress_snapshot(running.clone());
 
         let stored = get_analysis_progress();
-        assert_eq!(stored.get(hash).map(|s| s.status), Some(AnalysisJobState::Running));
+        assert_eq!(
+            stored.get(hash).map(|s| s.status),
+            Some(AnalysisJobState::Running)
+        );
 
         let failed = AnalysisProgressSnapshot::failed(
             hash,
@@ -2179,8 +2203,20 @@ mod tests {
         publish_progress_snapshot(completed);
 
         let received = captured.lock().unwrap();
-        assert!(received.iter().any(|s| s.file_hash == hash && s.status == AnalysisJobState::Running));
-        assert!(received.iter().any(|s| s.file_hash == hash && s.status == AnalysisJobState::Failed));
-        assert!(received.iter().any(|s| s.file_hash == hash && s.status == AnalysisJobState::Completed));
+        assert!(
+            received
+                .iter()
+                .any(|s| s.file_hash == hash && s.status == AnalysisJobState::Running)
+        );
+        assert!(
+            received
+                .iter()
+                .any(|s| s.file_hash == hash && s.status == AnalysisJobState::Failed)
+        );
+        assert!(
+            received
+                .iter()
+                .any(|s| s.file_hash == hash && s.status == AnalysisJobState::Completed)
+        );
     }
 }

@@ -129,56 +129,94 @@ pub struct OnlineSearchResult {
     pub duration_secs: Option<f64>,
 }
 
-fn parse_search_results(platform: OnlineVideoPlatform, json: &str) -> Result<Vec<OnlineSearchResult>, OnlineImportError> {
+fn parse_search_results(
+    platform: OnlineVideoPlatform,
+    json: &str,
+) -> Result<Vec<OnlineSearchResult>, OnlineImportError> {
     let value: serde_json::Value = serde_json::from_str(json)
         .map_err(|_| OnlineImportError::DownloadFailed("Invalid search response".into()))?;
     let Some(entries) = value.get("entries").and_then(serde_json::Value::as_array) else {
         return Ok(Vec::new());
     };
     let mut seen = HashSet::new();
-    let results = entries.iter().filter_map(|entry| {
-        if entry.get("age_limit").and_then(serde_json::Value::as_u64).is_some_and(|age| age > 0)
-            || entry.get("is_live").and_then(serde_json::Value::as_bool) == Some(true)
-            || matches!(entry.get("live_status").and_then(serde_json::Value::as_str), Some("is_live" | "is_upcoming"))
-            || matches!(entry.get("availability").and_then(serde_json::Value::as_str), Some("private" | "premium_only" | "subscriber_only" | "needs_auth")) {
-            return None;
-        }
-        let parsed = ["webpage_url", "original_url", "url"].iter()
-            .filter_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
-            .find_map(|url| parse_online_url(url).ok())
-            .or_else(|| {
-                let id = entry.get("id")?.as_str()?;
-                let url = match platform {
-                    OnlineVideoPlatform::YouTube => format!("https://www.youtube.com/watch?v={id}"),
-                    OnlineVideoPlatform::Bilibili => format!("https://www.bilibili.com/video/{id}"),
-                };
-                parse_online_url(&url).ok()
-            })?;
-        if parsed.platform != platform || parsed.is_short_link || !seen.insert(parsed.canonical_url.clone()) {
-            return None;
-        }
-        let title = entry.get("title")?.as_str()?.trim();
-        if title.is_empty() { return None; }
-        let duration_secs = entry.get("duration").and_then(serde_json::Value::as_f64);
-        if duration_secs.is_some_and(|duration| duration <= 0.0 || duration > ImportLimits::from_env().max_duration_secs as f64) {
-            return None;
-        }
-        let artist = ["artist", "uploader", "channel"].iter()
-            .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str)).unwrap_or("");
-        Some(OnlineSearchResult {
-            url: parsed.canonical_url,
-            title: title.chars().take(300).collect(),
-            artist: artist.chars().take(150).collect(),
-            duration_secs,
+    let results = entries
+        .iter()
+        .filter_map(|entry| {
+            if entry
+                .get("age_limit")
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|age| age > 0)
+                || entry.get("is_live").and_then(serde_json::Value::as_bool) == Some(true)
+                || matches!(
+                    entry.get("live_status").and_then(serde_json::Value::as_str),
+                    Some("is_live" | "is_upcoming")
+                )
+                || matches!(
+                    entry
+                        .get("availability")
+                        .and_then(serde_json::Value::as_str),
+                    Some("private" | "premium_only" | "subscriber_only" | "needs_auth")
+                )
+            {
+                return None;
+            }
+            let parsed = ["webpage_url", "original_url", "url"]
+                .iter()
+                .filter_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
+                .find_map(|url| parse_online_url(url).ok())
+                .or_else(|| {
+                    let id = entry.get("id")?.as_str()?;
+                    let url = match platform {
+                        OnlineVideoPlatform::YouTube => {
+                            format!("https://www.youtube.com/watch?v={id}")
+                        }
+                        OnlineVideoPlatform::Bilibili => {
+                            format!("https://www.bilibili.com/video/{id}")
+                        }
+                    };
+                    parse_online_url(&url).ok()
+                })?;
+            if parsed.platform != platform
+                || parsed.is_short_link
+                || !seen.insert(parsed.canonical_url.clone())
+            {
+                return None;
+            }
+            let title = entry.get("title")?.as_str()?.trim();
+            if title.is_empty() {
+                return None;
+            }
+            let duration_secs = entry.get("duration").and_then(serde_json::Value::as_f64);
+            if duration_secs.is_some_and(|duration| {
+                duration <= 0.0 || duration > ImportLimits::from_env().max_duration_secs as f64
+            }) {
+                return None;
+            }
+            let artist = ["artist", "uploader", "channel"]
+                .iter()
+                .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
+                .unwrap_or("");
+            Some(OnlineSearchResult {
+                url: parsed.canonical_url,
+                title: title.chars().take(300).collect(),
+                artist: artist.chars().take(150).collect(),
+                duration_secs,
+            })
         })
-    }).take(10).collect();
+        .take(10)
+        .collect();
     Ok(results)
 }
 
-pub fn search_online_videos(platform: OnlineVideoPlatform, query: &str) -> Result<Vec<OnlineSearchResult>, OnlineImportError> {
+pub fn search_online_videos(
+    platform: OnlineVideoPlatform,
+    query: &str,
+) -> Result<Vec<OnlineSearchResult>, OnlineImportError> {
     let query = query.trim();
     if query.is_empty() || query.chars().count() > 120 || query.chars().any(char::is_control) {
-        return Err(OnlineImportError::InvalidUrl("Search must contain 1–120 characters".into()));
+        return Err(OnlineImportError::InvalidUrl(
+            "Search must contain 1–120 characters".into(),
+        ));
     }
     let yt_dlp = crate::tools::ensure_tool(crate::tools::ToolKind::YtDlp, true)
         .map(|result| result.path)
@@ -190,8 +228,17 @@ pub fn search_online_videos(platform: OnlineVideoPlatform, query: &str) -> Resul
     // Search public catalogues without account credentials. The normal import
     // pipeline always revalidates the selected video before downloading.
     let mut cmd = silent_command(&yt_dlp);
-    cmd.args(["--no-config", "--no-exec", "--age-limit", "0", "--skip-download",
-        "--dump-single-json", "--ignore-errors", "--socket-timeout", "15"]);
+    cmd.args([
+        "--no-config",
+        "--no-exec",
+        "--age-limit",
+        "0",
+        "--skip-download",
+        "--dump-single-json",
+        "--ignore-errors",
+        "--socket-timeout",
+        "15",
+    ]);
     // Bilibili's flat extractor returns bare URLs, without titles.
     if platform == OnlineVideoPlatform::YouTube {
         cmd.arg("--flat-playlist");
@@ -201,7 +248,9 @@ pub fn search_online_videos(platform: OnlineVideoPlatform, query: &str) -> Resul
     let results = parse_search_results(platform, &String::from_utf8_lossy(&output.stdout));
     match results {
         Ok(results) if !results.is_empty() || output.status.success() => Ok(results),
-        _ => Err(OnlineImportError::DownloadFailed("Online search failed; please retry or paste a video link".into())),
+        _ => Err(OnlineImportError::DownloadFailed(
+            "Online search failed; please retry or paste a video link".into(),
+        )),
     }
 }
 
@@ -219,21 +268,46 @@ mod online_search_tests {
     use super::*;
     #[test]
     fn default_online_media_limits() {
-        assert_eq!(ImportLimits::default().max_duration_secs, 600);
-        assert!(validate_import_duration(600.0, 600).is_ok());
-        assert!(matches!(validate_import_duration(600.1, 600), Err(OnlineImportError::DurationExceeded { .. })));
-        assert!(validate_import_duration(0.0, 600).is_err());
-        assert!(validate_import_duration(f64::NAN, 600).is_err());
-        assert!(DOWNLOAD_FORMAT.split('/').all(|branch| branch.contains("height<=1080")));
+        assert_eq!(
+            ImportLimits::default().max_duration_secs,
+            DEFAULT_MAX_DURATION_SECS
+        );
+        assert!(
+            validate_import_duration(DEFAULT_MAX_DURATION_SECS as f64, DEFAULT_MAX_DURATION_SECS)
+                .is_ok()
+        );
+        assert!(matches!(
+            validate_import_duration(
+                DEFAULT_MAX_DURATION_SECS as f64 + 0.1,
+                DEFAULT_MAX_DURATION_SECS
+            ),
+            Err(OnlineImportError::DurationExceeded { .. })
+        ));
+        assert!(validate_import_duration(0.0, DEFAULT_MAX_DURATION_SECS).is_err());
+        assert!(validate_import_duration(f64::NAN, DEFAULT_MAX_DURATION_SECS).is_err());
+        assert!(
+            DOWNLOAD_FORMAT
+                .split('/')
+                .all(|branch| branch.contains("height<=1080"))
+        );
     }
 
     #[test]
     fn bilibili_download_uses_bounded_ranges_only() {
         let mut bili = Command::new("yt-dlp");
         apply_media_download_options(&mut bili, OnlineVideoPlatform::Bilibili);
-        let args: Vec<_> = bili.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        assert!(args.windows(2).any(|pair| pair[0] == "--http-chunk-size" && pair[1] == "10M"));
-        assert!(args.windows(2).any(|pair| pair[0] == "--retries" && pair[1] == "2"));
+        let args: Vec<_> = bili
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--http-chunk-size" && pair[1] == "10M")
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--retries" && pair[1] == "2")
+        );
         assert!(!args.iter().any(|arg| arg == "--add-headers"));
         let mut yt = Command::new("yt-dlp");
         apply_media_download_options(&mut yt, OnlineVideoPlatform::YouTube);
@@ -245,9 +319,16 @@ mod online_search_tests {
         let bili = OnlineVideoPlatform::Bilibili;
         let denied = "WARNING: Format(s) 高码率 require 大会员. Use --cookies
 ERROR: unable to download video data: HTTP Error 567: Unknown Status";
-        assert_eq!(classify_media_download_error(bili, denied).code(), "bilibili_http_567");
         assert_eq!(
-            classify_media_download_error(bili, "ERROR: unable to download video data: HTTP Error 403: Forbidden").code(),
+            classify_media_download_error(bili, denied).code(),
+            "bilibili_http_567"
+        );
+        assert_eq!(
+            classify_media_download_error(
+                bili,
+                "ERROR: unable to download video data: HTTP Error 403: Forbidden"
+            )
+            .code(),
             "bilibili_http_403"
         );
         assert_eq!(
@@ -255,11 +336,16 @@ ERROR: unable to download video data: HTTP Error 567: Unknown Status";
             "login_required"
         );
         assert_eq!(
-            classify_media_download_error(bili, "ERROR: Unable to download webpage: HTTP Error 403").code(),
+            classify_media_download_error(
+                bili,
+                "ERROR: Unable to download webpage: HTTP Error 403"
+            )
+            .code(),
             "network_or_timeout"
         );
         assert_eq!(
-            classify_media_download_error(OnlineVideoPlatform::YouTube, "ERROR: HTTP Error 567").code(),
+            classify_media_download_error(OnlineVideoPlatform::YouTube, "ERROR: HTTP Error 567")
+                .code(),
             "network_or_timeout"
         );
     }
@@ -276,7 +362,10 @@ ERROR: unable to download video data: HTTP Error 567: Unknown Status";
         ]}"#;
         let results = parse_search_results(OnlineVideoPlatform::YouTube, entries)?;
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].url, "https://www.youtube.com/watch?v=abcdefghijk");
+        assert_eq!(
+            results[0].url,
+            "https://www.youtube.com/watch?v=abcdefghijk"
+        );
         assert_eq!(results[0].title, "Song");
         Ok(())
     }
@@ -493,9 +582,9 @@ impl fmt::Display for OnlineImportError {
                 write!(f, "Requested media format is unavailable: {msg}")
             }
             Self::NetworkOrTimeout(msg) => write!(f, "Network or timeout error: {msg}"),
-            Self::BilibiliMediaHttpRejected { status } => write!(
-                f, "Bilibili media request rejected (HTTP {status})"
-            ),
+            Self::BilibiliMediaHttpRejected { status } => {
+                write!(f, "Bilibili media request rejected (HTTP {status})")
+            }
             Self::DownloadFailed(msg) => write!(f, "Download failed: {msg}"),
             Self::AlreadyImporting(key) => write!(f, "Video is already being imported: {key}"),
             Self::Io(msg) => write!(f, "I/O error: {msg}"),
@@ -1492,10 +1581,14 @@ fn apply_media_download_options(cmd: &mut Command, platform: OnlineVideoPlatform
         // Keep API and metadata requests unchanged. In particular, don't add
         // an open-ended Range header globally: some media servers reject it.
         cmd.args([
-            "--http-chunk-size", "10M",
-            "--retries", "2",
-            "--retry-sleep", "http:linear=1:3:1",
-            "--fragment-retries", "2",
+            "--http-chunk-size",
+            "10M",
+            "--retries",
+            "2",
+            "--retry-sleep",
+            "http:linear=1:3:1",
+            "--fragment-retries",
+            "2",
             "--abort-on-unavailable-fragments",
         ]);
     }
@@ -1505,7 +1598,10 @@ fn apply_media_download_options(cmd: &mut Command, platform: OnlineVideoPlatform
 /// warning about unavailable premium formats for the actual error.
 fn classify_media_download_error(platform: OnlineVideoPlatform, stderr: &str) -> OnlineImportError {
     if platform == OnlineVideoPlatform::Bilibili {
-        let terminal = stderr.lines().rev().map(str::trim)
+        let terminal = stderr
+            .lines()
+            .rev()
+            .map(str::trim)
             .find(|line| line.to_ascii_lowercase().starts_with("error:"))
             .unwrap_or_else(|| stderr.lines().last().unwrap_or_default())
             .to_ascii_lowercase();
@@ -1668,20 +1764,41 @@ pub fn parse_yt_dlp_metadata_json(
         OnlineImportError::DownloadFailed(format!("failed to parse yt-dlp metadata JSON: {e}"))
     })?;
 
-    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str)
-        .map(str::trim).filter(|s| !s.is_empty());
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
     // YouTube's video title and channel name are often marketing text. Prefer
     // yt-dlp's actual music tags whenever the extractor supplies them.
-    let title = text("track").or_else(|| text("title"))
-        .unwrap_or(&parsed.video_id).to_owned();
-    let artist_list = value.get("artists").and_then(serde_json::Value::as_array)
-        .map(|artists| artists.iter().filter_map(serde_json::Value::as_str)
-            .map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" + "))
+    let title = text("track")
+        .or_else(|| text("title"))
+        .unwrap_or(&parsed.video_id)
+        .to_owned();
+    let artist_list = value
+        .get("artists")
+        .and_then(serde_json::Value::as_array)
+        .map(|artists| {
+            artists
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" + ")
+        })
         .filter(|artists| !artists.is_empty());
-    let artist = text("artist").map(str::to_owned)
+    let artist = text("artist")
+        .map(str::to_owned)
         .or(artist_list)
-        .or_else(|| ["track_artist", "creator", "uploader", "channel"].into_iter()
-            .find_map(text).map(str::to_owned))
+        .or_else(|| {
+            ["track_artist", "creator", "uploader", "channel"]
+                .into_iter()
+                .find_map(text)
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| "Unknown Artist".to_owned());
 
     let duration_secs = value
@@ -2039,12 +2156,16 @@ impl YtDlpRunner for RealYtDlpRunner {
         let output = run_command_with_timeout(&mut cmd, timeout)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
-            return Err(match classify_media_download_error(parsed.platform, &stderr) {
-                OnlineImportError::FileSizeExceeded { .. } => OnlineImportError::FileSizeExceeded {
-                    max_mb: max_filesize_mb,
+            return Err(
+                match classify_media_download_error(parsed.platform, &stderr) {
+                    OnlineImportError::FileSizeExceeded { .. } => {
+                        OnlineImportError::FileSizeExceeded {
+                            max_mb: max_filesize_mb,
+                        }
+                    }
+                    other => other,
                 },
-                other => other,
-            });
+            );
         }
 
         let mut warnings = Vec::new();
@@ -2283,7 +2404,9 @@ fn move_file_atomic_or_copy(src: &Path, dst: &Path) -> Result<(), OnlineImportEr
 /// Do not start a download when the extractor cannot establish its duration.
 pub fn validate_import_duration(duration: f64, max_secs: u64) -> Result<(), OnlineImportError> {
     if !duration.is_finite() || duration <= 0.0 {
-        return Err(OnlineImportError::InvalidUrl("Video duration could not be verified".into()));
+        return Err(OnlineImportError::InvalidUrl(
+            "Video duration could not be verified".into(),
+        ));
     }
     if duration > max_secs as f64 {
         return Err(OnlineImportError::DurationExceeded {
@@ -3358,4 +3481,3 @@ mod tests {
         );
     }
 }
-

@@ -677,4 +677,3 @@ fn parse_ffmpeg_duration(s: &str) -> f64 {
         0.0
     }
 }
-

@@ -11,9 +11,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cpal",
- "dirs",
  "dotenvy",
- "once_cell",
  "serde",
  "serde_json",
  "server",
@@ -424,7 +422,6 @@ checksum = "edca88bc138befd0323b20752846e6587272d3b03b0343c8ea28a6f819e6e71f"
 dependencies = [
  "async-trait",
  "axum-core",
- "axum-macros",
  "base64 0.22.1",
  "bytes",
  "futures-util",
@@ -474,17 +471,6 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
-]
-
-[[package]]
-name = "axum-macros"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57d123550fa8d071b7255cb0cc04dc302baa6c8c4a79f55701552684d8399bce"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
 ]
 
 [[package]]
@@ -1268,7 +1254,6 @@ checksum = "229850a212cd9b84d4f0290ad9d294afc0ae70fccaa8949dbe8b43ffafa1e20c"
 dependencies = [
  "diesel_derives",
  "libsqlite3-sys",
- "serde_json",
  "time",
 ]
 
@@ -4781,18 +4766,14 @@ dependencies = [
  "app-api",
  "app-core",
  "axum",
- "base64 0.22.1",
  "clap",
  "dotenvy",
  "futures-util",
  "mime_guess",
- "once_cell",
- "percent-encoding",
  "rust-embed",
  "serde",
  "serde_json",
  "tokio",
- "tokio-stream",
  "tower",
  "tower-http",
  "tracing",
@@ -5723,17 +5704,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1729aa945f29d91ba541258c8df89027d5792d85a8841fb65e8bf0f4ede4ef61"
 dependencies = [
  "rustls",
- "tokio",
-]
-
-[[package]]
-name = "tokio-stream"
-version = "0.1.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32da49809aab5c3bc678af03902d4ccddea2a87d028d86392a4b1560c6906c70"
-dependencies = [
- "futures-core",
- "pin-project-lite",
  "tokio",
 ]
 

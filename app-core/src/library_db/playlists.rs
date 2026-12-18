@@ -107,10 +107,3 @@ pub(crate) fn delete_playlists_for_source(source_id: &str) -> Result<(), Nightin
         Ok(())
     })
 }
-
-pub(crate) fn clear_playlists() -> Result<(), NightingaleError> {
-    with_conn_mut(|conn| {
-        diesel::delete(playlists::table).execute(conn)?;
-        Ok(())
-    })
-}

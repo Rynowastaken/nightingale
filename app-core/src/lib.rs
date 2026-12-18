@@ -11,8 +11,6 @@ mod lrc;
 mod lyrics;
 mod lyrics_cache;
 mod lyrics_netease;
-mod yrc;
-mod youtube_captions;
 pub mod media_server;
 pub mod nge_format;
 pub mod online_auth;
@@ -28,6 +26,8 @@ mod secret;
 mod song;
 mod song_export;
 mod temporary_queue;
+mod youtube_captions;
+mod yrc;
 pub use temporary_queue::cleanup_unreferenced_online_songs;
 mod source;
 pub mod tools;
@@ -44,11 +44,12 @@ pub use analyzer::{
 };
 pub use backgrounds::{
     BackgroundSelection, CustomBackground, CustomBackgroundKind, CustomBackgroundSource,
-    MAX_BACKGROUND_UPLOAD_BYTES, add_custom_background_url, custom_background_kind_for_name,
-    custom_background_max_bytes, import_custom_background_file, load_custom_background_shader,
-    clear_temporary_background, cleanup_temporary_backgrounds, register_sanitized_image_background,
-    remove_custom_background, replace_temporary_background, resolve_custom_background_path,
-    resolve_managed_image_file, save_temporary_background, temporary_background,
+    MAX_BACKGROUND_UPLOAD_BYTES, add_custom_background_url, cleanup_temporary_backgrounds,
+    clear_temporary_background, custom_background_kind_for_name, custom_background_max_bytes,
+    import_custom_background_file, load_custom_background_shader,
+    register_sanitized_image_background, remove_custom_background, replace_temporary_background,
+    resolve_custom_background_path, resolve_managed_image_file, save_temporary_background,
+    temporary_background,
 };
 pub use cache::{
     CacheDir, CachePaths, CacheStats, cache_roots, change_app_data_path, clear_models,
@@ -56,12 +57,15 @@ pub use cache::{
     set_default_data_path, tools_dir,
 };
 pub use config::{AppConfig, LibrarySource, LibrarySourceEntry, WindowState};
-pub use logging::{LogRotationPolicy, RotatingLogWriter, is_nightingale_log_name, open_rotating_log_file, strip_ansi_bytes, total_log_bytes};
 pub use library_db::{init_library, library_db_path};
 pub use library_menu::{LibraryMenuItem, LibraryMenuItems, load_library_menu_items};
 pub use library_model::{
     LibraryMenuFilters, LoadSongsParams, SongSort, SongSortColumn, SongTarget, SongsMeta,
     SongsStore, SortDirection,
+};
+pub use logging::{
+    LogRotationPolicy, RotatingLogWriter, is_nightingale_log_name, open_rotating_log_file,
+    strip_ansi_bytes, total_log_bytes,
 };
 pub use lyrics::{
     LineWindow, LrclibCandidate, LyricsFile, SidecarLrc, SidecarLrcKind, align_lrc_lyrics,
@@ -202,20 +206,6 @@ pub fn remove_library_source(id: &str) -> Result<AppConfig, String> {
     Ok(config)
 }
 
-pub fn clear_library_sources() -> Result<AppConfig, String> {
-    library_db::bump_scan_generation();
-    let mut config = AppConfig::load();
-    config.library_sources.clear();
-    config.library_source = None;
-    config.last_folder = None;
-    config.save();
-    library_db::replace_all_songs_sorted(&[]).map_err(|error| error.to_string())?;
-    library_db::analysis_queue_clear().map_err(|error| error.to_string())?;
-    library_db::clear_playlists().map_err(|error| error.to_string())?;
-    library_db::update_library_meta("", 0).map_err(|error| error.to_string())?;
-    Ok(config)
-}
-
 pub fn startup() -> Result<(), String> {
     cleanup_temporary_backgrounds();
     init_library().map_err(|e| e.to_string())?;
@@ -277,11 +267,19 @@ pub fn import_online_song(
 }
 
 /// Queue imports are ephemeral unless the host explicitly imports them into the library.
-pub fn import_online_song_for_queue(raw_url: &str, on_progress: impl Fn(OnlineImportProgress)) -> Result<OnlineImportResult, OnlineImportError> {
+pub fn import_online_song_for_queue(
+    raw_url: &str,
+    on_progress: impl Fn(OnlineImportProgress),
+) -> Result<OnlineImportResult, OnlineImportError> {
     import_online_song_inner(raw_url, false, true, on_progress)
 }
 
-fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, on_progress: impl Fn(OnlineImportProgress)) -> Result<OnlineImportResult, OnlineImportError> {
+fn import_online_song_inner(
+    raw_url: &str,
+    auto_analyze: bool,
+    temporary: bool,
+    on_progress: impl Fn(OnlineImportProgress),
+) -> Result<OnlineImportResult, OnlineImportError> {
     let mut parsed = parse_online_url(raw_url)?;
     on_progress(OnlineImportProgress {
         stage: "validating".to_string(),
@@ -308,7 +306,9 @@ fn import_online_song_inner(raw_url: &str, auto_analyze: bool, temporary: bool, 
                 .map_err(|error| OnlineImportError::DownloadFailed(error.to_string()))?;
         }
         if auto_analyze && !existing.is_analyzed && is_ready() {
-            let _ = enqueue(SongTarget::Hashes { hashes: vec![existing.file_hash.clone()] });
+            let _ = enqueue(SongTarget::Hashes {
+                hashes: vec![existing.file_hash.clone()],
+            });
         }
         return Ok(OnlineImportResult {
             song: existing,

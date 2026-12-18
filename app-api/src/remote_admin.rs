@@ -42,7 +42,17 @@ fn valid(key: &str, value: &Value) -> bool {
         "separator" => choice(value, &["karaoke", "demucs"]),
         "asr_engine" => choice(value, &["whisper", "parakeet"]),
         "align_backend" => choice(value, &["whisperx", "ctc", "qwen", "wav2vec2_bert_2pass"]),
-        "whisper_model" => choice(value, &["large-v3", "large-v3-turbo", "medium", "small", "base", "tiny"]),
+        "whisper_model" => choice(
+            value,
+            &[
+                "large-v3",
+                "large-v3-turbo",
+                "medium",
+                "small",
+                "base",
+                "tiny",
+            ],
+        ),
         "background_fit" => choice(value, &["contain", "cover", "fill"]),
         "lyrics_vertical_position" => choice(value, &["bottom", "center", "top"]),
         "lyrics_horizontal_position" => choice(value, &["left", "center", "right"]),
@@ -59,14 +69,18 @@ fn choice(value: &Value, choices: &[&str]) -> bool {
 }
 pub(super) fn patch(events: EventEmitter, payload: Value) -> CmdResult {
     #[derive(Deserialize)]
-    struct Args { patch: serde_json::Map<String, Value> }
+    struct Args {
+        patch: serde_json::Map<String, Value>,
+    }
     let args: Args = deserialize(payload)?;
     if args.patch.is_empty() || args.patch.iter().any(|(key, value)| !valid(key, value)) {
         return Err(ApiError::bad_request("Invalid or host-only setting"));
     }
     // Read the latest config for every patch, instead of writing a client's
     // stale full config (especially important with multiple admin devices).
-    let _guard = SETTINGS_LOCK.lock().map_err(|_| ApiError::internal("Settings unavailable"))?;
+    let _guard = SETTINGS_LOCK
+        .lock()
+        .map_err(|_| ApiError::internal("Settings unavailable"))?;
     let current = AppConfig::load();
     let mut value = serde_json::to_value(&current).map_err(serde_err)?;
     for (key, field) in args.patch {
@@ -99,7 +113,10 @@ mod tests {
             let config: AppConfig = serde_json::from_value(config).unwrap();
             assert_eq!(settings(&config)["lyrics_chinese_script"], json!(script));
         }
-        assert_eq!(settings(&AppConfig::default())["lyrics_chinese_script"], json!("traditional"));
+        assert_eq!(
+            settings(&AppConfig::default())["lyrics_chinese_script"],
+            json!("traditional")
+        );
         assert!(!valid("lyrics_chinese_script", &json!("invalid")));
         for fit in ["contain", "cover", "fill"] {
             assert!(valid("background_fit", &json!(fit)));
@@ -108,10 +125,20 @@ mod tests {
             let config: AppConfig = serde_json::from_value(config).unwrap();
             assert_eq!(settings(&config)["background_fit"], json!(fit));
         }
-        assert_eq!(settings(&AppConfig::default())["background_fit"], json!("cover"));
+        assert_eq!(
+            settings(&AppConfig::default())["background_fit"],
+            json!("cover")
+        );
         assert!(!valid("background_fit", &json!("none")));
         assert!(!valid("background_fit", &json!(null)));
-        for key in ["data_path", "cache_paths", "library_sources", "tool_paths", "desktop_window", "admin_password"] {
+        for key in [
+            "data_path",
+            "cache_paths",
+            "library_sources",
+            "tool_paths",
+            "desktop_window",
+            "admin_password",
+        ] {
             assert!(!valid(key, &json!("anything")));
         }
         assert!(!valid("master_volume", &json!(42)));

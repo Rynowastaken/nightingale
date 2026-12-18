@@ -196,22 +196,6 @@ pub(crate) fn append_songs_for_scan(
     })
 }
 
-pub(crate) fn replace_all_songs_sorted(input: &[Song]) -> Result<(), NightingaleError> {
-    let rows = input
-        .iter()
-        .map(NewSongRow::from_song)
-        .collect::<Result<Vec<_>, _>>()?;
-    with_conn_mut(|conn| {
-        conn.transaction::<_, NightingaleError, _>(|conn| {
-            diesel::delete(songs::table).execute(conn)?;
-            for row in &rows {
-                insert_song_row(conn, row)?;
-            }
-            Ok(())
-        })
-    })
-}
-
 pub(crate) fn delete_songs_not_in_paths(
     source_id: &str,
     paths: &[String],
@@ -518,7 +502,6 @@ pub(crate) fn clear_song_background_id(background_id: &str) -> Result<usize, Nig
     })
 }
 
-
 /// Read only online rows, leaving every existing non-queue song untouched.
 pub(crate) fn load_temporary_online_songs() -> Result<Vec<Song>, NightingaleError> {
     with_conn(|conn| {
@@ -526,8 +509,17 @@ pub(crate) fn load_temporary_online_songs() -> Result<Vec<Song>, NightingaleErro
             .filter(songs::source_id.eq_any(["online-youtube", "online-bilibili"]))
             .select(songs::payload)
             .load::<String>(conn)?;
-        Ok(deserialize_songs(rows)?.into_iter()
-            .filter(|song| matches!(song.origin, crate::SongOrigin::OnlineVideo { temporary: true, .. }))
+        Ok(deserialize_songs(rows)?
+            .into_iter()
+            .filter(|song| {
+                matches!(
+                    song.origin,
+                    crate::SongOrigin::OnlineVideo {
+                        temporary: true,
+                        ..
+                    }
+                )
+            })
             .collect())
     })
 }
@@ -536,13 +528,16 @@ pub(crate) fn load_temporary_online_songs() -> Result<Vec<Song>, NightingaleErro
 pub(crate) fn promote_online_song(song: &Song) -> Result<Song, NightingaleError> {
     with_conn_mut(|conn| {
         let path = song.path.to_string_lossy().into_owned();
-        let (id, payload) = songs::table.filter(songs::path.eq(&path))
-            .select((songs::id, songs::payload)).first::<(i64, String)>(conn)?;
+        let (id, payload) = songs::table
+            .filter(songs::path.eq(&path))
+            .select((songs::id, songs::payload))
+            .first::<(i64, String)>(conn)?;
         let mut current: Song = serde_json::from_str(&payload)?;
         if let crate::SongOrigin::OnlineVideo { temporary, .. } = &mut current.origin {
             *temporary = false;
             diesel::update(songs::table.find(id))
-                .set(songs::payload.eq(song_to_payload(&current)?)).execute(conn)?;
+                .set(songs::payload.eq(song_to_payload(&current)?))
+                .execute(conn)?;
         }
         Ok(current)
     })
@@ -552,18 +547,29 @@ pub(crate) fn promote_online_song(song: &Song) -> Result<Song, NightingaleError>
 pub(crate) fn delete_temporary_online_song(song: &Song) -> Result<(), NightingaleError> {
     let path = song.path.to_string_lossy().into_owned();
     with_conn_mut(|conn| {
-        diesel::delete(songs::table.filter(songs::path.eq(&path))
-            .filter(songs::file_hash.eq(&song.file_hash))
-            .filter(songs::source_id.eq_any(["online-youtube", "online-bilibili"])))
-            .execute(conn)?;
+        diesel::delete(
+            songs::table
+                .filter(songs::path.eq(&path))
+                .filter(songs::file_hash.eq(&song.file_hash))
+                .filter(songs::source_id.eq_any(["online-youtube", "online-bilibili"])),
+        )
+        .execute(conn)?;
         Ok(())
     })
 }
 
 pub(crate) fn thumbnail_has_other_reference(song: &Song) -> Result<bool, NightingaleError> {
-    let Some(art) = &song.album_art_path else { return Ok(false); };
+    let Some(art) = &song.album_art_path else {
+        return Ok(false);
+    };
     let path = song.path.to_string_lossy().into_owned();
     let art = art.to_string_lossy().into_owned();
-    with_conn(|conn| Ok(songs::table.filter(songs::path.ne(&path))
-        .filter(songs::album_art_path.eq(Some(art))).count().get_result::<i64>(conn)? > 0))
+    with_conn(|conn| {
+        Ok(songs::table
+            .filter(songs::path.ne(&path))
+            .filter(songs::album_art_path.eq(Some(art)))
+            .count()
+            .get_result::<i64>(conn)?
+            > 0)
+    })
 }

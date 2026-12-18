@@ -38,11 +38,12 @@ tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 base64 = "0.22"
 ts-rs = { version = "12", features = ["no-serde-warnings"] }
 dotenvy = "0.15.7"
-cpal = { version = "0.18.2", features = ["asio"] }
-once_cell = "1"
+cpal = "0.18.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-dirs = "6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal = { version = "0.18.2", features = ["asio"] }
 
 [lints]
 workspace = true

@@ -48,8 +48,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/remote-backgrounds/upload",
-            post(backgrounds::handle_remote_upload)
-                .layer(DefaultBodyLimit::max(body_limit)),
+            post(backgrounds::handle_remote_upload).layer(DefaultBodyLimit::max(body_limit)),
         )
         .route(
             "/api/online-auth/cookies/upload",
@@ -77,7 +76,10 @@ pub fn router(state: AppState) -> Router {
 
 pub fn remote_router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(|| async { axum::response::Redirect::to("/admin") }))
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::to("/admin") }),
+        )
         .route("/api/remote", get(handle_remote_info))
         .route("/api/cmd/:name", post(commands::handle_remote_cmd))
         .route("/api/room-session", get(remote::session))
@@ -109,4 +111,3 @@ async fn handle_remote_info(
 ) -> Json<app_core::RemoteInfo> {
     Json(state.remote_info_for(&headers))
 }
-

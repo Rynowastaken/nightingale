@@ -1,9 +1,14 @@
-use super::{ApiError, CmdResult, CommandError, CommandState, EventEmitter, deserialize, serde_err};
+use super::{
+    ApiError, CmdResult, CommandError, CommandState, EventEmitter, deserialize, serde_err,
+};
 use app_core::{AnalysisQueue, QueuedStatus, SongTarget, SongsStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
@@ -47,25 +52,49 @@ fn owned(request: &Request, owner: Option<&str>) -> bool {
     owner.is_none() || request.owner.as_deref() == owner
 }
 pub(super) fn load(state: &CommandState, owner: Option<&str>) -> CmdResult {
-    let requests = state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
+    let requests = state
+        .online_queue
+        .requests
+        .lock()
+        .map_err(|_| ApiError::internal("online queue unavailable"))?;
     Ok(json!(requests.iter().map(|r| json!({
         "id": r.id, "url": r.url, "title": r.title, "status": r.status, "canRemove": owned(r, owner), "errorCode": r.error_code,
     })).collect::<Vec<_>>()))
 }
 pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -> CmdResult {
     #[derive(Deserialize)]
-    struct Args { url: String }
+    struct Args {
+        url: String,
+    }
     let args: Args = deserialize(payload)?;
-    let parsed = app_core::parse_online_url(&args.url).map_err(|_| ApiError::bad_request("Only supported YouTube and Bilibili video URLs are allowed"))?;
+    let parsed = app_core::parse_online_url(&args.url).map_err(|_| {
+        ApiError::bad_request("Only supported YouTube and Bilibili video URLs are allowed")
+    })?;
     let id = app_core::RemoteControl::default().token;
     let owner = owner.map(str::to_owned);
     {
-        let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
-        let mut requests = state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
+        let _lifecycle = state
+            .online_queue
+            .lifecycle
+            .lock()
+            .map_err(|_| ApiError::internal("online queue unavailable"))?;
+        let mut requests = state
+            .online_queue
+            .requests
+            .lock()
+            .map_err(|_| ApiError::internal("online queue unavailable"))?;
         if requests.len() >= MAX_PENDING {
             return Err(ApiError::bad_request("Too many pending song requests"));
         }
-        requests.push(Request { id: id.clone(), owner: owner.clone(), url: parsed.canonical_url.clone(), title: None, status: "queued", hash: None, error_code: None });
+        requests.push(Request {
+            id: id.clone(),
+            owner: owner.clone(),
+            url: parsed.canonical_url.clone(),
+            title: None,
+            status: "queued",
+            hash: None,
+            error_code: None,
+        });
     }
     let queue = state.clone();
     let url = parsed.canonical_url;
@@ -82,28 +111,46 @@ pub(super) fn submit(state: CommandState, payload: Value, owner: Option<&str>) -
     Ok(json!({"accepted": true}))
 }
 fn update(state: &CommandState, id: &str, status: &'static str, title: Option<String>) -> bool {
-    let Ok(mut requests) = state.online_queue.requests.lock() else { return false; };
-    let Some(request) = requests.iter_mut().find(|r| r.id == id) else { return false; };
+    let Ok(mut requests) = state.online_queue.requests.lock() else {
+        return false;
+    };
+    let Some(request) = requests.iter_mut().find(|r| r.id == id) else {
+        return false;
+    };
     request.status = status;
-    if title.is_some() { request.title = title; }
+    if title.is_some() {
+        request.title = title;
+    }
     true
 }
 async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> Result<(), String> {
     let failure = || "request_failed".to_string();
     let song = {
-        let permit = state.online_queue.imports.clone().acquire_owned().await.map_err(|_| failure())?;
-        if !update(state, id, "downloading", None) { return Ok(()); }
+        let permit = state
+            .online_queue
+            .imports
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| failure())?;
+        if !update(state, id, "downloading", None) {
+            return Ok(());
+        }
         let url = url.to_owned();
         let result = tokio::task::spawn_blocking(move || {
             // Return the permit with the result so cleanup cannot run before
             // the request's newly downloaded song hash has been registered.
             let result = app_core::import_online_song_for_queue(&url, |_| {});
             (result, permit)
-        }).await.map_err(|_| failure())?;
+        })
+        .await
+        .map_err(|_| failure())?;
         let (result, _permit) = result;
         let song = result.map_err(|error| error.code().to_owned())?.song;
         let mut requests = state.online_queue.requests.lock().map_err(|_| failure())?;
-        let Some(request) = requests.iter_mut().find(|request| request.id == id) else { return Ok(()); };
+        let Some(request) = requests.iter_mut().find(|request| request.id == id) else {
+            return Ok(());
+        };
         request.hash = Some(song.file_hash.clone());
         request.title = Some(song.title.clone());
         request.status = "waiting_analysis";
@@ -114,51 +161,103 @@ async fn run(state: &CommandState, id: &str, url: &str, owner: Option<&str>) -> 
     let source = song.source_id;
     if !song.is_analyzed {
         let _guard = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
-        if !state.online_queue.requests.lock().map_err(|_| failure())?.iter().any(|request| request.id == id) {
+        if !state
+            .online_queue
+            .requests
+            .lock()
+            .map_err(|_| failure())?
+            .iter()
+            .any(|request| request.id == id)
+        {
             return Ok(());
         }
-        if !app_core::is_ready() { return Err("analyzer_not_ready".into()); }
+        if !app_core::is_ready() {
+            return Err("analyzer_not_ready".into());
+        }
         // The existing analyzer has exactly one worker for the whole host.
-        app_core::enqueue(SongTarget::Hashes { hashes: vec![hash.clone()] }).map_err(|_| failure())?;
+        app_core::enqueue(SongTarget::Hashes {
+            hashes: vec![hash.clone()],
+        })
+        .map_err(|_| failure())?;
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(7200);
     loop {
         let analysis_status = AnalysisQueue::load().entries.get(&hash).cloned();
-        let status = if matches!(analysis_status, Some(QueuedStatus::Analyzing(_))) { "analyzing" } else { "waiting_analysis" };
-        if !update(state, id, status, None) { return Ok(()); }
+        let status = if matches!(analysis_status, Some(QueuedStatus::Analyzing(_))) {
+            "analyzing"
+        } else {
+            "waiting_analysis"
+        };
+        if !update(state, id, status, None) {
+            return Ok(());
+        }
         if let Some(song) = SongsStore::load_by_hash(&hash, source.as_deref()) {
             if song.is_analyzed {
                 let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| failure())?;
                 // Deletion and queue hand-off are atomic relative to cleanup.
                 let mut requests = state.online_queue.requests.lock().map_err(|_| failure())?;
-                let Some(index) = requests.iter().position(|r| r.id == id) else { return Ok(()); };
-                let entries = state.playback_queue.add(&hash, source.as_deref(), song.tempo, song.key_offset, false, owner).map_err(|_| failure())?;
+                let Some(index) = requests.iter().position(|r| r.id == id) else {
+                    return Ok(());
+                };
+                let entries = state
+                    .playback_queue
+                    .add(
+                        &hash,
+                        source.as_deref(),
+                        song.tempo,
+                        song.key_offset,
+                        false,
+                        owner,
+                    )
+                    .map_err(|_| failure())?;
                 requests.remove(index);
                 EventEmitter(state.runtime.clone()).emit("playback-queue-changed", &entries);
                 return Ok(());
             }
         }
-        if matches!(analysis_status, Some(QueuedStatus::Failed(_))) || tokio::time::Instant::now() >= deadline { return Err("analysis_failed".into()); }
+        if matches!(analysis_status, Some(QueuedStatus::Failed(_)))
+            || tokio::time::Instant::now() >= deadline
+        {
+            return Err("analysis_failed".into());
+        }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 pub(super) fn remove(state: &CommandState, payload: Value, owner: Option<&str>) -> CmdResult {
-    let _lifecycle = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
+    let _lifecycle = state
+        .online_queue
+        .lifecycle
+        .lock()
+        .map_err(|_| ApiError::internal("online queue unavailable"))?;
     #[derive(Deserialize)]
-    struct Args { id: String }
+    struct Args {
+        id: String,
+    }
     let args: Args = deserialize(payload)?;
-    let mut requests = state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
-    let index = requests.iter().position(|r| r.id == args.id && owned(r, owner))
-        .ok_or_else(|| CommandError { status: 403, message: "Cannot remove this request".into() })?;
+    let mut requests = state
+        .online_queue
+        .requests
+        .lock()
+        .map_err(|_| ApiError::internal("online queue unavailable"))?;
+    let index = requests
+        .iter()
+        .position(|r| r.id == args.id && owned(r, owner))
+        .ok_or_else(|| CommandError {
+            status: 403,
+            message: "Cannot remove this request".into(),
+        })?;
     requests.remove(index);
     Ok(Value::Null)
 }
 pub(super) fn clear(state: &CommandState) -> Result<(), CommandError> {
-    state.online_queue.requests.lock().map_err(|_| ApiError::internal("online queue unavailable"))?.clear();
+    state
+        .online_queue
+        .requests
+        .lock()
+        .map_err(|_| ApiError::internal("online queue unavailable"))?
+        .clear();
     Ok(())
 }
-
-
 
 pub(super) async fn search(state: CommandState, payload: Value) -> CmdResult {
     #[derive(Deserialize)]
@@ -168,17 +267,24 @@ pub(super) async fn search(state: CommandState, payload: Value) -> CmdResult {
     }
     let args: Args = deserialize(payload)?;
     // Bound simultaneous expensive extractor processes across all clients.
-    let permit = state.online_queue.searches.clone().try_acquire_owned()
-        .map_err(|_| CommandError { status: 429, message: "Search busy; try again shortly".into() })?;
+    let permit = state
+        .online_queue
+        .searches
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| CommandError {
+            status: 429,
+            message: "Search busy; try again shortly".into(),
+        })?;
     let results = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         app_core::online_import::search_online_videos(args.platform, &args.query)
     })
-        .await.map_err(super::blocking_task_err)?
-        .map_err(super::map_online_import_error)?;
+    .await
+    .map_err(super::blocking_task_err)?
+    .map_err(super::map_online_import_error)?;
     serde_json::to_value(results).map_err(serde_err)
 }
-
 
 /// Playback reservations cover the interval before the entry is removed, audio
 /// preparation, playback, and the result screen. Keep files briefly after
@@ -186,30 +292,63 @@ pub(super) async fn search(state: CommandState, payload: Value) -> CmdResult {
 pub(super) fn reserve_playback(state: &CommandState, payload: Value) -> CmdResult {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Args { file_hash: String, source_id: Option<String> }
+    struct Args {
+        file_hash: String,
+        source_id: Option<String>,
+    }
     let args: Args = deserialize(payload)?;
-    let _guard = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
+    let _guard = state
+        .online_queue
+        .lifecycle
+        .lock()
+        .map_err(|_| ApiError::internal("online queue unavailable"))?;
     let song = SongsStore::load_by_hash(&args.file_hash, args.source_id.as_deref())
         .ok_or_else(|| ApiError::bad_request("Song is no longer available"))?;
     let lease = app_core::RemoteControl::default().token;
-    state.online_queue.leases.lock().map_err(|_| ApiError::internal("online queue unavailable"))?
+    state
+        .online_queue
+        .leases
+        .lock()
+        .map_err(|_| ApiError::internal("online queue unavailable"))?
         .insert(lease.clone(), (song.file_hash, Instant::now() + LEASE_TIME));
     Ok(json!(lease))
 }
 
-pub(super) fn change_playback_lease(state: &CommandState, payload: Value, release: bool) -> CmdResult {
+pub(super) fn change_playback_lease(
+    state: &CommandState,
+    payload: Value,
+    release: bool,
+) -> CmdResult {
     #[derive(Deserialize)]
-    struct Args { lease: String }
+    struct Args {
+        lease: String,
+    }
     let args: Args = deserialize(payload)?;
-    let _guard = state.online_queue.lifecycle.lock().map_err(|_| ApiError::internal("online queue unavailable"))?;
-    if let Some((_, expires)) = state.online_queue.leases.lock().map_err(|_| ApiError::internal("online queue unavailable"))?.get_mut(&args.lease) {
+    let _guard = state
+        .online_queue
+        .lifecycle
+        .lock()
+        .map_err(|_| ApiError::internal("online queue unavailable"))?;
+    if let Some((_, expires)) = state
+        .online_queue
+        .leases
+        .lock()
+        .map_err(|_| ApiError::internal("online queue unavailable"))?
+        .get_mut(&args.lease)
+    {
         *expires = Instant::now() + if release { RELEASE_GRACE } else { LEASE_TIME };
     }
     Ok(Value::Null)
 }
 
 pub(super) fn ensure_cleanup_worker(state: &CommandState) {
-    if state.online_queue.cleanup_started.swap(true, Ordering::AcqRel) { return; }
+    if state
+        .online_queue
+        .cleanup_started
+        .swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
     let state = state.clone();
     tokio::spawn(async move {
         loop {
@@ -223,17 +362,39 @@ pub(super) fn ensure_cleanup_worker(state: &CommandState) {
 fn cleanup(state: &CommandState) {
     // Don't touch any files while an import is probing, writing, or promoting
     // an existing temporary entry into a permanent library song.
-    let Ok(_permits) = state.online_queue.imports.clone().try_acquire_many_owned(DOWNLOAD_SLOTS) else { return; };
-    let Ok(_guard) = state.online_queue.lifecycle.lock() else { return; };
-    let Ok(requests) = state.online_queue.requests.lock() else { return; };
-    if requests.iter().any(|request| request.status != "failed" && request.hash.is_none()) { return; }
-    let mut protected: HashSet<String> = requests.iter()
+    let Ok(_permits) = state
+        .online_queue
+        .imports
+        .clone()
+        .try_acquire_many_owned(DOWNLOAD_SLOTS)
+    else {
+        return;
+    };
+    let Ok(_guard) = state.online_queue.lifecycle.lock() else {
+        return;
+    };
+    let Ok(requests) = state.online_queue.requests.lock() else {
+        return;
+    };
+    if requests
+        .iter()
+        .any(|request| request.status != "failed" && request.hash.is_none())
+    {
+        return;
+    }
+    let mut protected: HashSet<String> = requests
+        .iter()
         .filter(|request| request.status != "failed")
-        .filter_map(|request| request.hash.clone()).collect();
+        .filter_map(|request| request.hash.clone())
+        .collect();
     drop(requests);
-    let Ok(entries) = state.playback_queue.entries() else { return; };
+    let Ok(entries) = state.playback_queue.entries() else {
+        return;
+    };
     protected.extend(entries.into_iter().map(|entry| entry.song.file_hash));
-    let Ok(mut leases) = state.online_queue.leases.lock() else { return; };
+    let Ok(mut leases) = state.online_queue.leases.lock() else {
+        return;
+    };
     let now = Instant::now();
     leases.retain(|_, (_, expires)| *expires > now);
     protected.extend(leases.values().map(|(hash, _)| hash.clone()));
@@ -249,7 +410,11 @@ mod tests {
     #[test]
     fn five_shared_download_slots() {
         let queue = OnlineQueue::default();
-        let _five = queue.imports.clone().try_acquire_many_owned(5).expect("five slots");
+        let _five = queue
+            .imports
+            .clone()
+            .try_acquire_many_owned(5)
+            .expect("five slots");
         assert!(queue.imports.clone().try_acquire_owned().is_err());
     }
 }

@@ -2,10 +2,11 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+#[cfg(not(target_os = "macos"))]
+use tracing::info;
 
 use serde::{Deserialize, Serialize};
 #[allow(unused_imports)]
-use tracing::info;
 use ts_rs::TS;
 
 use crate::{

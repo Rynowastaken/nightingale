@@ -36,15 +36,25 @@ pub(crate) async fn handle_remote_cmd(
     body: Option<Json<Value>>,
 ) -> Response {
     if !REMOTE_COMMANDS.contains(&name.as_str()) {
-        return (StatusCode::FORBIDDEN, "command is not available to remote clients").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "command is not available to remote clients",
+        )
+            .into_response();
     }
     dispatch(state, name, principal, body).await
 }
 
-async fn dispatch(state: AppState, name: String, principal: Principal, body: Option<Json<Value>>) -> Response {
+async fn dispatch(
+    state: AppState,
+    name: String,
+    principal: Principal,
+    body: Option<Json<Value>>,
+) -> Response {
     let payload = body.map(|Json(value)| value).unwrap_or(Value::Null);
     let result = if principal.role == RoomRole::Guest {
-        app_api::dispatch_for_user(state.commands.clone(), &name, payload, &principal.owner_id).await
+        app_api::dispatch_for_user(state.commands.clone(), &name, payload, &principal.owner_id)
+            .await
     } else {
         app_api::dispatch(state.commands.clone(), &name, payload).await
     };

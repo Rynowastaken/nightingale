@@ -25,7 +25,9 @@ pub(crate) fn lock_import_key(key: String) -> ImportKey {
 impl Drop for ImportKey {
     fn drop(&mut self) {
         let (keys, wake) = &*IMPORT_KEYS;
-        keys.lock().unwrap_or_else(|error| error.into_inner()).remove(&self.0);
+        keys.lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.0);
         wake.notify_all();
     }
 }
@@ -40,23 +42,43 @@ fn remove_file(path: &Path) -> io::Result<()> {
 }
 
 fn managed_path(path: &Path, directory: &Path) -> bool {
-    path.parent().and_then(|parent| parent.canonicalize().ok())
+    path.parent()
+        .and_then(|parent| parent.canonicalize().ok())
         .zip(directory.canonicalize().ok())
         .is_some_and(|(parent, root)| parent == root)
 }
 
 fn is_song_artifact(name: &str, hash: &str) -> bool {
-    let Some(suffix) = name.strip_prefix(hash).and_then(|name| name.strip_prefix('_')) else {
+    let Some(suffix) = name
+        .strip_prefix(hash)
+        .and_then(|name| name.strip_prefix('_'))
+    else {
         return false;
     };
-    matches!(suffix, "transcript.json" | "lyrics.json" | "instrumental.mp3" | "vocals.mp3" | "instrumental.ogg" | "vocals.ogg" | "cover.jpg" | "cover.png" | "cover.webp")
-        || (suffix.starts_with("transcript_") && suffix.ends_with(".json"))
-        || ((suffix.starts_with("instrumental_") || suffix.starts_with("vocals_")) && suffix.ends_with(".mp3"))
+    matches!(
+        suffix,
+        "transcript.json"
+            | "lyrics.json"
+            | "instrumental.mp3"
+            | "vocals.mp3"
+            | "instrumental.ogg"
+            | "vocals.ogg"
+            | "cover.jpg"
+            | "cover.png"
+            | "cover.webp"
+    ) || (suffix.starts_with("transcript_") && suffix.ends_with(".json"))
+        || ((suffix.starts_with("instrumental_") || suffix.starts_with("vocals_"))
+            && suffix.ends_with(".mp3"))
 }
 
 fn clean_song(song: &Song, cache: &CacheDir) -> Result<(), String> {
-    if !matches!(song.origin, SongOrigin::OnlineVideo { temporary: true, .. })
-        || song.file_hash.len() != 32
+    if !matches!(
+        song.origin,
+        SongOrigin::OnlineVideo {
+            temporary: true,
+            ..
+        }
+    ) || song.file_hash.len() != 32
         || !song.file_hash.bytes().all(|c| c.is_ascii_hexdigit())
         || !managed_path(&song.path, &cache.path.join("imports"))
     {
@@ -66,8 +88,8 @@ fn clean_song(song: &Song, cache: &CacheDir) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     // Keep shared stems/lyrics for other rows even if their bytes are identical.
     let shared_hash = rows.iter().any(|row| row.path != song.path);
-    let shared_art = library_db::thumbnail_has_other_reference(song)
-        .map_err(|error| error.to_string())?;
+    let shared_art =
+        library_db::thumbnail_has_other_reference(song).map_err(|error| error.to_string())?;
     // On Windows an open WebView may still hold this file. Leave the row in
     // place on failure so the next sweep (or startup) can retry.
     remove_file(&song.path).map_err(|error| error.to_string())?;
@@ -75,7 +97,10 @@ fn clean_song(song: &Song, cache: &CacheDir) -> Result<(), String> {
         for entry in fs::read_dir(&cache.path).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
             let name = entry.file_name();
-            if name.to_str().is_some_and(|name| is_song_artifact(name, &song.file_hash)) {
+            if name
+                .to_str()
+                .is_some_and(|name| is_song_artifact(name, &song.file_hash))
+            {
                 // A cover may also be referenced by a different media hash.
                 if shared_art && song.album_art_path.as_deref() == Some(entry.path().as_path()) {
                     continue;
@@ -83,17 +108,27 @@ fn clean_song(song: &Song, cache: &CacheDir) -> Result<(), String> {
                 remove_file(&entry.path()).map_err(|error| error.to_string())?;
             }
         }
-        remove_file(&cache.path.join("playable_videos").join(format!("{}.mp4", song.file_hash)))
-            .map_err(|error| error.to_string())?;
+        remove_file(
+            &cache
+                .path
+                .join("playable_videos")
+                .join(format!("{}.mp4", song.file_hash)),
+        )
+        .map_err(|error| error.to_string())?;
     }
     if !shared_art
         && let Some(art) = &song.album_art_path
         && managed_path(art, &cache.path)
-        && art.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-            name.split_once("_cover.").is_some_and(|(hash, ext)|
-                hash.len() == 32 && hash.bytes().all(|c| c.is_ascii_hexdigit())
-                    && matches!(ext, "jpg" | "png" | "webp"))
-        })
+        && art
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.split_once("_cover.").is_some_and(|(hash, ext)| {
+                    hash.len() == 32
+                        && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                        && matches!(ext, "jpg" | "png" | "webp")
+                })
+            })
     {
         remove_file(art).map_err(|error| error.to_string())?;
     }
@@ -107,8 +142,12 @@ fn clean_song(song: &Song, cache: &CacheDir) -> Result<(), String> {
 /// Call only while new downloads and playback-queue mutations are excluded.
 /// Startup may pass an empty set because the playback queue is in-memory.
 pub fn cleanup_unreferenced_online_songs(protected: &HashSet<String>) -> usize {
-    let Ok(songs) = library_db::load_temporary_online_songs() else { return 0; };
-    if songs.is_empty() { return 0; }
+    let Ok(songs) = library_db::load_temporary_online_songs() else {
+        return 0;
+    };
+    if songs.is_empty() {
+        return 0;
+    }
     let cache = CacheDir::new();
     let mut removed = 0;
     for song in songs {
@@ -117,7 +156,9 @@ pub fn cleanup_unreferenced_online_songs(protected: &HashSet<String>) -> usize {
         }
         match analyzer::with_idle_song(&song.file_hash, || clean_song(&song, &cache)) {
             Some(Ok(())) => removed += 1,
-            Some(Err(error)) => tracing::debug!(hash = %song.file_hash, %error, "Temporary queue cleanup deferred"),
+            Some(Err(error)) => {
+                tracing::debug!(hash = %song.file_hash, %error, "Temporary queue cleanup deferred")
+            }
             None => {}
         }
     }

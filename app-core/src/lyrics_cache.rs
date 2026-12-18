@@ -7,7 +7,7 @@
 //! - Cache entries live under `<songs_cache_dir>/lyrics_provider_cache/` and are
 //!   never exported into `.nge` song bundles.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -138,11 +138,6 @@ impl PositiveLyricsCache {
         }
         true
     }
-
-    #[allow(dead_code)]
-    pub(crate) fn dir(&self) -> &Path {
-        &self.dir
-    }
 }
 
 #[cfg(test)]
@@ -199,7 +194,10 @@ mod tests {
         let hit = cache.get(&key);
         assert!(hit.is_some());
         if let Some(entry) = hit {
-            assert_eq!(entry.synced_lyrics.as_deref(), Some("[00:10.00]故事的小黄花"));
+            assert_eq!(
+                entry.synced_lyrics.as_deref(),
+                Some("[00:10.00]故事的小黄花")
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);

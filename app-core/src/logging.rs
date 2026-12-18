@@ -69,8 +69,7 @@ impl Write for RotatingLogWriter {
 
 /// Returns `true` if `name` is the active log or a rotated Nightingale archive.
 pub fn is_nightingale_log_name(name: &str) -> bool {
-    name == ACTIVE_LOG_FILENAME
-        || (name.starts_with("nightingale-") && name.ends_with(".log"))
+    name == ACTIVE_LOG_FILENAME || (name.starts_with("nightingale-") && name.ends_with(".log"))
 }
 
 /// Sums the byte size of all Nightingale log files (active + rotated) in `dir`.
@@ -221,8 +220,8 @@ fn prune_old_logs(log_dir: &Path, current_file: &Path, policy: LogRotationPolicy
     archives.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let max_archives = policy.max_files.saturating_sub(1);
-    let mut total_bytes: u64 = current_size
-        .saturating_add(archives.iter().map(|(_, _, _, len)| *len).sum::<u64>());
+    let mut total_bytes: u64 =
+        current_size.saturating_add(archives.iter().map(|(_, _, _, len)| *len).sum::<u64>());
     let mut remaining_archives = archives.len();
 
     for (_, _, path, size) in archives {
@@ -388,7 +387,9 @@ mod tests {
         assert_eq!(contents.len(), 4);
         for idx in 1..=4 {
             assert!(
-                contents.iter().any(|c| c.contains(&format!("launch-{idx}"))),
+                contents
+                    .iter()
+                    .any(|c| c.contains(&format!("launch-{idx}"))),
                 "missing launch-{idx}"
             );
         }

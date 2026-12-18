@@ -32,13 +32,13 @@ async fn run(state: AppState, socket: WebSocket, principal: crate::remote::Princ
     // Snapshot the current jukebox state so the new client doesn't have to
     // wait for the next mutation to render its UI.
     if !guest {
-    if let Ok(text) = serde_json::to_string(&EventEnvelope {
-        r#type: "jukebox".to_string(),
-        payload: serde_json::to_value(state.jukebox.snapshot().await)
-            .unwrap_or(serde_json::Value::Null),
-    }) {
-        let _ = sender.send(Message::Text(text)).await;
-    }
+        if let Ok(text) = serde_json::to_string(&EventEnvelope {
+            r#type: "jukebox".to_string(),
+            payload: serde_json::to_value(state.jukebox.snapshot().await)
+                .unwrap_or(serde_json::Value::Null),
+        }) {
+            let _ = sender.send(Message::Text(text)).await;
+        }
     }
 
     let outbound = {
@@ -49,8 +49,17 @@ async fn run(state: AppState, socket: WebSocket, principal: crate::remote::Princ
             loop {
                 match events.recv().await {
                     Ok(envelope) => {
-                        if !auth.valid(&principal) { break; }
-                        if guest && !matches!(envelope.r#type.as_str(), "playback-queue-changed" | "playback-status-changed" | "playback-progress-changed") {
+                        if !auth.valid(&principal) {
+                            break;
+                        }
+                        if guest
+                            && !matches!(
+                                envelope.r#type.as_str(),
+                                "playback-queue-changed"
+                                    | "playback-status-changed"
+                                    | "playback-progress-changed"
+                            )
+                        {
                             continue;
                         }
                         let Ok(text) = serde_json::to_string(&envelope) else {
@@ -76,7 +85,9 @@ async fn run(state: AppState, socket: WebSocket, principal: crate::remote::Princ
         async move {
             while let Some(msg) = receiver.next().await {
                 let Ok(msg) = msg else { break };
-                if !state.auth.valid(&principal) { break; }
+                if !state.auth.valid(&principal) {
+                    break;
+                }
                 if let Message::Text(text) = msg {
                     if !guest {
                         handle_client_message(&state, client_id, &text).await;
